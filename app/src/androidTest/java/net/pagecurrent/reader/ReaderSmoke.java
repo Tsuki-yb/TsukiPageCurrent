@@ -136,6 +136,12 @@ public final class ReaderSmoke extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            if (scenario.equals("switches")) {
+                verifyRapidSwitches(context);
+                result.putString("stream", "\nPASS switches: late search, cached pagination, book switching and PDF ownership\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (!scenario.isEmpty()) {
                 verifyResilience(context);
                 result.putString("stream", "\nPASS " + scenario + ": chapter gaps, stable anchors and durable offline cache\n");
@@ -424,6 +430,133 @@ public final class ReaderSmoke extends Instrumentation {
     private static ReaderStore.OfflineStatus offlineStatus(ReaderStore store) {
         return store.offline().stream().filter(item -> item.book().id().equals("41")).findFirst()
                 .map(ReaderStore.Offline::status).orElse(null);
+    }
+
+    private void verifyRapidSwitches(Context context) throws Exception {
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE + """
+
+                from threading import Event
+                old_search_waiting = Event()
+                old_search_returning = Event()
+                release_old_search = Event()
+                pdf_waiting = Event()
+                release_pdf = Event()
+                page_two_offline = False
+
+                def search(keyword, mode, order, period, page):
+                    if keyword == 'slow-result':
+                        old_search_waiting.set()
+                        assert release_old_search.wait(20)
+                        old_search_returning.set()
+                        return _json(dict(items=[dict(id='53', title='旧请求')], next=0))
+                    if page == 2 and page_two_offline:
+                        raise OSError('offline test')
+                    if page == 2:
+                        return _json(dict(items=[dict(id='54', title='缓存的第二页')], next=0))
+                    return _json(dict(items=[dict(id='51', title='作品甲'), dict(id='52', title='作品乙')], next=0))
+
+                def album_index(album_id, refresh=False):
+                    return _json(dict(book=dict(id=album_id, title='作品甲' if album_id == '51' else '作品乙'),
+                                      author='QA', parts=[album_id]))
+
+                def pages_for_chapter(chapter_id):
+                    numbers = (1, 2) if chapter_id == '51' else (1,)
+                    pages = [dict(key=f'p-{chapter_id}-{n}', url=f'https://example.test/{chapter_id}/{n}',
+                                  scramble=1) for n in numbers]
+                    return _json(dict(title='正文', pages=pages))
+
+                def fetch_image(url, target):
+                    if url.endswith('51/2'):
+                        pdf_waiting.set()
+                        assert release_pdf.wait(20)
+                    Image.new('RGB', (420, 2300), '#de2119' if '/51/' in url else '#221deb').save(target, format='PNG')
+                """, fixture.get("__dict__"));
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.clear("offline");
+        store.clear("reading");
+        store.recommendation(ReaderStore.Query.HOME);
+        store.previews(false);
+        store.readerAhead(0);
+        store.workers(3);
+        store.autoWorkers(2);
+        BookCache cache = new BookCache(new File(context.getFilesDir(), "book-cache"),
+                new File(context.getCacheDir(), "pages"), 30);
+        cache.clear("51", null);
+        cache.clear("52", null);
+        new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        Uri document = null;
+        try {
+            typeFilter(activity, "名称、标签或 JM ID", "slow-result");
+            click(activity, exact("搜索"), false);
+            await(() -> fixture.get("old_search_waiting").callAttr("is_set").toBoolean(), "older search occupied a worker");
+            typeFilter(activity, "名称、标签或 JM ID", "new-result");
+            click(activity, exact("搜索"), false);
+            await(() -> locate(activity, exact("作品甲")) != null, "latest search rendered while old search was blocked");
+            fixture.get("release_old_search").callAttr("set");
+            await(() -> fixture.get("old_search_returning").callAttr("is_set").toBoolean(), "older search returned");
+            waitForIdleSync();
+            verify(locate(activity, exact("旧请求")) == null, "older search replaced current results");
+
+            ContentValues metadata = new ContentValues();
+            metadata.put(MediaStore.Downloads.DISPLAY_NAME, "TPC-switches.pdf");
+            metadata.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+            document = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
+            verify(document != null, "no test document URI");
+            Uri output = document;
+            IntentFilter filter = new IntentFilter(Intent.ACTION_CREATE_DOCUMENT);
+            filter.addCategory(Intent.CATEGORY_OPENABLE);
+            filter.addDataType("application/pdf");
+            ActivityMonitor picker = addMonitor(filter, new ActivityResult(Activity.RESULT_OK,
+                    new Intent().setData(output)), true);
+            click(activity, exact("作品甲"), true);
+            await(() -> displayedBitmap(activity, 0) != null, "first book image displayed");
+            click(activity, exact("保存 PDF"), false);
+            await(() -> fixture.get("pdf_waiting").callAttr("is_set").toBoolean(), "first PDF waiting on an unpublished page");
+            click(activity, exact("‹"), false);
+            click(activity, exact("作品乙"), true);
+            await(() -> {
+                Bitmap bitmap = displayedBitmap(activity, 0);
+                return bitmap != null && (bitmap.getPixel(0, 0) & 255) > 150;
+            }, "only the second book's artwork is displayed");
+            fixture.get("release_pdf").callAttr("set");
+            await(() -> locate(activity, exact("上次 PDF")) != null, "prior export ready after switching books");
+            verify(picker.getHits() == 0, "prior PDF unexpectedly opened the picker for a different book");
+            click(activity, exact("上次 PDF"), false);
+            selectDialogItem("生成当前作品");
+            await(() -> validPdf(context, output, 1, false), "only the second book's PDF was saved");
+            verify(picker.getHits() == 1, "unexpected number of save prompts");
+        } finally {
+            fixture.get("release_old_search").callAttr("set");
+            fixture.get("release_pdf").callAttr("set");
+            runOnMainSync(activity::finish);
+            if (document != null) context.getContentResolver().delete(document, null, null);
+        }
+        verifySecondPageOffline(context, fixture);
+    }
+
+    private void verifySecondPageOffline(Context context, PyObject fixture) {
+        ReaderRepository repository = new ReaderRepository(context, 2, 1, 30);
+        try {
+            ReaderStore.Query query = new ReaderStore.Query("test-page-2", "all", "tf", "a");
+            AtomicReference<String> book = new AtomicReference<>();
+            Runnable pageTwo = () -> repository.search(query, 2, java.util.Collections.emptyList(), false, null,
+                    (value, error) -> { if (error == null) book.set(value.items().get(0).id()); });
+            runOnMainSync(pageTwo);
+            await(() -> "54".equals(book.get()), "store second page");
+            fixture.put("page_two_offline", true);
+            book.set(null);
+            runOnMainSync(pageTwo);
+            await(() -> "54".equals(book.get()), "browse second page without network");
+        } finally {
+            runOnMainSync(repository::close);
+        }
     }
 
     private void verifyResilience(Context context) throws Exception {

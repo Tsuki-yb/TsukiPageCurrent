@@ -1325,6 +1325,11 @@ public final class MainActivity extends Activity {
         if (request == SAVE_PDF) pdf.endPicker(result == RESULT_OK && data != null ? data.getData() : null);
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && pdf != null && !isDestroyed()) exportChanged();
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         pdf.save(state);
