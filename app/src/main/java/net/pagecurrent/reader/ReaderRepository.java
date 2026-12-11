@@ -291,7 +291,8 @@ final class ReaderRepository {
 
     Ticket coverThumbnail(String id, int width, boolean allowNetwork, Consumer<Bitmap> done) {
         Media media = Media.preview(id);
-        PageBitmaps.Key key = PageBitmaps.key(media, width, 256);
+        int targetWidth = Math.min(width, 960);
+        PageBitmaps.Key key = PageBitmaps.key(media, targetWidth, Math.max(256, Math.round(targetWidth * COVER_ASPECT)));
         Deferred request = new Deferred();
         disk.execute(() -> {
             if (request.cancelled) return;
@@ -325,7 +326,7 @@ final class ReaderRepository {
         }
         File first = cache.image(id, BookCache.Kind.PAGES, "a-" + id + ".png");
         if (first == null) return null;
-        PageBitmaps.Key slice = PageBitmaps.firstPageCover(id, key.width());
+        PageBitmaps.Key slice = PageBitmaps.firstPageCover(key);
         return bitmaps.decode(slice, () -> {
             try { return decodeTopCover(first, slice.width()); }
             catch (IOException | RuntimeException unreadable) { return null; }

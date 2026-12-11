@@ -346,29 +346,18 @@ public final class MainActivity extends Activity {
     }
 
     private View discoveryMasthead() {
-        List<ReaderStore.Progress> history = store.reading();
-        if (!query.text().isEmpty() || getResources().getConfiguration().screenHeightDp < 420) {
+        boolean compact = discoveryHeight < 420;
+        List<ReaderStore.Progress> history = query.text().isEmpty() ? store.reading() : java.util.Collections.emptyList();
+        if (!query.text().isEmpty() || (compact && history.isEmpty())) {
             LinearLayout identity = row();
             identity.addView(label(getString(R.string.brand_chinese), 24, INK, true));
-            if (query.text().isEmpty() && !history.isEmpty()) {
-                ReaderStore.Progress last = history.get(0);
-                space(identity, 15);
-                TextView resume = button("继续阅读 · " + last.book().title(), false, () -> openBook(last.book()));
-                resume.setSingleLine(true);
-                resume.setEllipsize(TextUtils.TruncateAt.END);
-                identity.addView(resume, weight());
-                CoverThumbnail cover = new CoverThumbnail(last.book().id(), 31, true);
-                LinearLayout.LayoutParams coverLayout = new LinearLayout.LayoutParams(dp(31), dp(45));
-                coverLayout.setMarginStart(dp(8));
-                identity.addView(cover, coverLayout);
-            } else {
-                identity.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                identity.addView(label(getString(R.string.brand_wordmark), 11, VIOLET, true));
-            }
+            identity.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            identity.addView(label(getString(R.string.brand_wordmark), 11, VIOLET, true));
             return identity;
         }
-        LinearLayout content = insetColumn(15, 10, 10);
-        content.setMinimumHeight(dp(90));
+        int inset = compact ? 4 : 10;
+        LinearLayout content = insetColumn(15, inset, inset);
+        content.setMinimumHeight(dp(compact ? 48 : 90));
         content.setGravity(Gravity.CENTER_VERTICAL);
         if (history.isEmpty()) {
             content.addView(label(getString(R.string.brand_chinese), 32, INK, true));
@@ -378,20 +367,28 @@ public final class MainActivity extends Activity {
             return lunarPanel(content);
         }
         ReaderStore.Progress last = history.get(0);
-        content.addView(label(getString(R.string.brand_chinese), 17, INK, true));
         TextView resume = label("继续阅读 · " + last.book().title(), 14, GREEN, true);
-        resume.setMaxWidth(dp(Math.max(144, Math.min(360, (getResources().getConfiguration().screenWidthDp - 66) * 2 / 3))));
         resume.setSingleLine(true);
         resume.setEllipsize(TextUtils.TruncateAt.END);
         resume.setPadding(0, dp(3), 0, dp(2));
-        content.addView(resume, new LinearLayout.LayoutParams(-2, -2));
-        content.addView(label("第 " + (last.page() + 1) + " / " + last.total() + " 页", 11, VIOLET, false));
-        FrameLayout banner = lunarPanel(content);
-        CoverThumbnail cover = new CoverThumbnail(last.book().id(), 50, true);
-        FrameLayout.LayoutParams coverLayout = new FrameLayout.LayoutParams(dp(50), dp(73),
-                Gravity.END | Gravity.CENTER_VERTICAL);
-        coverLayout.setMarginEnd(dp(12));
-        banner.addView(cover, coverLayout);
+        resume.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
+        TextView brand = label(getString(R.string.brand_chinese), 17, INK, true);
+        TextView page = label("第 " + (last.page() + 1) + " / " + last.total() + " 页", 11, VIOLET, false);
+        if (compact) {
+            LinearLayout line = row();
+            line.addView(brand);
+            space(line, 12);
+            line.addView(resume, weight());
+            space(line, 8);
+            line.addView(page);
+            content.addView(line);
+        } else {
+            content.addView(brand);
+            content.addView(resume, new LinearLayout.LayoutParams(-1, -2));
+            content.addView(page);
+        }
+        CoverThumbnail cover = new CoverThumbnail(last.book().id(), Math.max(1, discoveryWidth - 36), true);
+        FrameLayout banner = lunarPanel(content, cover);
         banner.setForeground(touch(Color.TRANSPARENT, 22, 0));
         banner.setOnClickListener(view -> openBook(last.book()));
         banner.setContentDescription(resume.getText() + "，第 " + (last.page() + 1) + " 页");
@@ -712,18 +709,26 @@ public final class MainActivity extends Activity {
             this.id = id;
             this.requestedWidth = dp(width);
             this.resume = resume;
-            setBackground(shape(SURFACE_LOW, 8, STROKE));
-            setClipToOutline(true);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             if (resume) setVisibility(GONE);
-            else addView(icon(R.drawable.ic_library, VIOLET), new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            else {
+                setBackground(shape(SURFACE_LOW, 8, STROKE));
+                setClipToOutline(true);
+                addView(icon(R.drawable.ic_library, VIOLET), new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            }
             picture = new ImageView(MainActivity.this);
             picture.setId(resume ? R.id.resume_cover : R.id.favorite_cover);
             picture.setTag(id);
             picture.setBackgroundColor(SURFACE_LOW);
-            picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            picture.setScaleType(resume ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
             picture.setVisibility(GONE);
             addView(picture, new FrameLayout.LayoutParams(-1, -1));
+            if (resume) {
+                View shade = new View(MainActivity.this);
+                shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{0xf0100e1c, 0xc0100e1c, 0x1a100e1c}));
+                addView(shade, new FrameLayout.LayoutParams(-1, -1));
+            }
         }
 
         @Override protected void onAttachedToWindow() {
@@ -1723,6 +1728,10 @@ public final class MainActivity extends Activity {
     }
 
     private FrameLayout lunarPanel(LinearLayout content) {
+        return lunarPanel(content, null);
+    }
+
+    private FrameLayout lunarPanel(LinearLayout content, View backgroundCover) {
         FrameLayout panel = new FrameLayout(this) {
             @Override protected void onMeasure(int width, int height) {
                 measureChild(content, width, height);
@@ -1752,6 +1761,7 @@ public final class MainActivity extends Activity {
         shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xb0100e1c, 0x78131021, 0x00131021}));
         panel.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        if (backgroundCover != null) panel.addView(backgroundCover, new FrameLayout.LayoutParams(-1, -1));
         panel.addView(content, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
         return panel;
     }

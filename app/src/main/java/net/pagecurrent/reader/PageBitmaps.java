@@ -33,8 +33,8 @@ final class PageBitmaps {
         return new Key(media.albumId(), media.key(), widthBucket(width), maxEdge, media.url() == null);
     }
 
-    static Key firstPageCover(String id, int width) {
-        return new Key(id, "a-" + id, widthBucket(width), 256, true);
+    static Key firstPageCover(Key cover) {
+        return new Key(cover.albumId(), "a-" + cover.albumId(), cover.width(), cover.maxEdge(), true);
     }
 
     private static int widthBucket(int width) { return 128 * ((Math.max(1, width) + 127) / 128); }

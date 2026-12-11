@@ -411,6 +411,7 @@ public final class ReaderSmoke extends Instrumentation {
             Bitmap cropped = bitmapForCover(activity, R.id.resume_cover, "70");
             verify(cropped.getHeight() <= Math.ceil(cropped.getWidth() * ReaderRepository.COVER_ASPECT)
                     && cropped.getPixel(0, cropped.getHeight() - 2) == 0xff38c475, "resume displayed later body panels");
+            await(() -> resumeCoverFillsBanner(activity), "resume cover fills the complete masthead");
             verify(bridge.get("preview_calls").asList().isEmpty(), "resume tile issued a network cover request");
             verify(!new File(root, "70/COVER/c-70.png").exists(), "resume rewrote the disk cover cache");
             screenshot(activity, "qa-resume-cover.png");
@@ -444,6 +445,19 @@ public final class ReaderSmoke extends Instrumentation {
         } finally {
             runOnMainSync(activity::finish);
         }
+    }
+
+    private boolean resumeCoverFillsBanner(MainActivity activity) {
+        java.util.concurrent.atomic.AtomicBoolean fillsBanner = new java.util.concurrent.atomic.AtomicBoolean();
+        runOnMainSync(() -> {
+            View item = find(activity.getWindow().getDecorView(), view -> view.getId() == R.id.resume_cover);
+            if (item instanceof ImageView image && image.getParent() instanceof View layer && layer.getParent() instanceof View banner) {
+                fillsBanner.set(image.getScaleType() == ImageView.ScaleType.CENTER_CROP && image.getWidth() > 0
+                        && image.getWidth() == banner.getWidth() && image.getHeight() == banner.getHeight()
+                        && layer.getLeft() == 0 && layer.getTop() == 0);
+            }
+        });
+        return fillsBanner.get();
     }
 
     private Bitmap bitmapForCover(MainActivity activity, int viewId, String bookId) {
