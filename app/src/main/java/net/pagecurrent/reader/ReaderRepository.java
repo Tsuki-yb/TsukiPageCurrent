@@ -208,7 +208,9 @@ final class ReaderRepository {
         ReaderStore.Book book = ReaderStore.Book.read(json.getJSONObject("book"));
         if (!id.equals(book.id())) throw new IOException("Catalogue returned another work");
         String author = json.optString("author", book.author());
-        if (book.author().isEmpty() && !author.isEmpty()) book = new ReaderStore.Book(book.id(), book.title(), book.tags(), author);
+        if (book.author().isEmpty() && !author.isEmpty()) {
+            book = new ReaderStore.Book(book.id(), book.title(), book.tags(), author, book.works(), book.characters());
+        }
         return new Plan(book, author, ReaderStore.strings(json.getJSONArray("parts")));
     }
 

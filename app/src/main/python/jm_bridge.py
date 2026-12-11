@@ -4,13 +4,13 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections import Counter
 from functools import lru_cache
 
 from PIL import Image, UnidentifiedImageError
 from jmcomic import JmApiClient, JmMagicConstants as JM, JmImageTool, JmModuleConfig, JmcomicText
 from requests import exceptions as http_errors
 from tpc_network import MobilePostman, deadline, operation, remaining_seconds, require_https
+from tpc_recommend import Recommendations
 
 
 _state = threading.local()
@@ -56,8 +56,13 @@ def _tags(values):
     return [str(value) for value in (values or [])]
 
 
-def _result(album_id, name, tags, author=None):
-    return {"id": str(album_id), "title": str(name), "tags": _tags(tags), "author": "、".join(_tags(author))}
+def _result(album_id, name, tags, author=None, works=None, characters=None):
+    return {"id": str(album_id), "title": str(name), "tags": _tags(tags), "author": "、".join(_tags(author)),
+            "works": _tags(works), "characters": _tags(characters)}
+
+
+def _result_from_detail(album):
+    return _result(album.album_id, album.name, album.tags, album.authors, album.works, album.actors)
 
 
 @operation(16)
@@ -73,14 +78,14 @@ def search(keyword, mode, order, period, page):
         if not album_id.isascii() or not album_id.isdecimal():
             raise ValueError("JM ID must contain digits only")
         album = client.get_album_detail(album_id)
-        return _json({"items": [_result(album.album_id, album.name, album.tags, album.author)], "next": 0})
+        return _json({"items": [_result_from_detail(album)], "next": 0})
     if homepage:
         if order != JM.ORDER_BY_VIEW:
             period = JM.TIME_ALL
         result = client.categories_filter(page, period, JM.CATEGORY_ALL, order)
     else:
         result = client.search(keyword, page, SCOPES[mode], order, period, JM.CATEGORY_ALL, None)
-    items = [_result(album_id, info["name"], info.get("tags"), info.get("author"))
+    items = [_result(album_id, info["name"], info.get("tags"), info.get("author"), info.get("works"), info.get("actors"))
              for album_id, info in result.content
              if homepage or mode != "title" or _normalized(keyword) in _normalized(str(info["name"]))]
     return _json({"items": items, "next": page + 1 if len(result) and page < result.page_count else 0})
@@ -88,50 +93,49 @@ def search(keyword, mode, order, period, page):
 
 @operation(18)
 def recommend(seeds_json, page, personal):
-    seeds = json.loads(seeds_json)
-    excluded = {str(seed["id"]) for seed in seeds}
-    labels = {}
-    weights = Counter()
-    for index, seed in enumerate(seeds[:12]):
-        for tag in set(_tags(seed.get("tags"))):
-            label = tag.strip()
-            normalized = _normalized(label)
-            if len(normalized) < 2 or normalized in {"其他", "同人", "短篇", "單本", "單行本", "漢化", "中文"}:
-                continue
-            labels.setdefault(normalized, label)
-            weights[normalized] += max(1, 4 - index // 3)
-    client = _client() if weights else None
-    candidates = {}
-    scores = Counter()
+    profile = Recommendations(json.loads(seeds_json))
+    queries = profile.queries()
+    client = _client() if queries else None
     next_page = False
-    successful = False
     last_error = None
-    for term, weight in weights.most_common(3):
+    broaden = None
+
+    def collect(signal, exact):
+        scope = signal[0] if exact else "all"
+        with deadline(4):
+            ranked = client.search(profile.labels[signal], page, SCOPES[scope],
+                                   JM.ORDER_BY_LIKE, JM.TIME_ALL, JM.CATEGORY_ALL, None)
+        for position, (album_id, info) in enumerate(ranked.content):
+            book = _result(album_id, info["name"], info.get("tags"), info.get("author"),
+                           info.get("works"), info.get("actors"))
+            profile.add(book, signal, position, exact)
+        return ranked
+
+    for signal in queries:
         try:
-            ranked = client.search(labels[term], page, SCOPES["tag"], JM.ORDER_BY_LIKE, JM.TIME_ALL, JM.CATEGORY_ALL, None)
-            exact_tag = bool(len(ranked))
-            if not exact_tag:
-                ranked = client.search(labels[term], page, SCOPES["all"], JM.ORDER_BY_LIKE, JM.TIME_ALL, JM.CATEGORY_ALL, None)
-            successful = True
-            next_page |= page < ranked.page_count
-            for position, (album_id, info) in enumerate(ranked.content):
-                row = _result(album_id, info["name"], info.get("tags"), info.get("author"))
-                row_tags = {_normalized(tag) for tag in row["tags"]}
-                if row["id"] in excluded or (not exact_tag and term not in row_tags):
-                    continue
-                candidates[row["id"]] = row
-                scores[row["id"]] += weight * (1 + len(row_tags.intersection(weights))) / (1 + position / 20)
+            ranked = collect(signal, True)
         except Exception as error:
             last_error = error
-    if candidates:
-        return _json({"items": [candidates[key] for key, _ in scores.most_common(None if personal else 5)],
-                      "next": page + 1 if personal and next_page else 0})
+            continue
+        if len(ranked):
+            next_page |= page < ranked.page_count
+        elif broaden is None:
+            broaden = signal
+    if not profile.candidates and not next_page and broaden is not None:
+        try:
+            ranked = collect(broaden, False)
+            next_page = bool(len(ranked)) and page < ranked.page_count
+        except Exception as error:
+            last_error = error
+    items = profile.ranked(personal)
+    if items or (personal and next_page):
+        return _json({"items": items, "next": page + 1 if personal and next_page else 0})
     if personal:
         fallback = json.loads(search("", "all", "tf", "a", page))
-        fallback["items"] = [row for row in fallback["items"] if row["id"] not in excluded]
+        fallback["items"] = list(profile.unique(fallback["items"]))
         fallback["fallback"] = True
         return _json(fallback)
-    if last_error is not None and not successful:
+    if last_error is not None:
         raise last_error
     return _json({"items": [], "next": 0})
 
@@ -195,8 +199,8 @@ def album_index(album_id, refresh=False):
         _album_metadata.cache_clear()
         _chapter_metadata.cache_clear()
     detail = _album_metadata(album_id, _time_window())
-    return _json({"book": _result(detail.album_id, detail.name, detail.tags, detail.author),
-                  "author": str(detail.author or ""), "parts": [str(summary.photo_id) for summary in detail]})
+    book = _result_from_detail(detail)
+    return _json({"book": book, "author": book["author"], "parts": [str(summary.photo_id) for summary in detail]})
 
 
 @operation(18)

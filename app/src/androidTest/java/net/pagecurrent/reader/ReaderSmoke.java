@@ -79,7 +79,8 @@ public final class ReaderSmoke extends Instrumentation {
             def album_index(album_id, refresh=False):
                 global catalogue_calls
                 catalogue_calls += 1
-                return _json(dict(book=dict(id=album_id, title='离线验收样例 1', tags=['QA']), author='QA',
+                return _json(dict(book=dict(id=album_id, title='离线验收样例 1', tags=['QA'],
+                                            works=['验收原作'], characters=['验收角色']), author='QA',
                              parts=['1', '2']))
 
             def recommend(seeds_json, page, personal):
@@ -295,6 +296,9 @@ public final class ReaderSmoke extends Instrumentation {
             verifyRewindUsesDecodedImage(launched, 2);
             click(launched, view -> "切换收藏".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()), false);
             verify(store.favorite("1") && store.progress("1") != null, "favorites or reading position missing");
+            ReaderStore.Book stored = store.favorites().get(0);
+            verify(stored.works().contains("验收原作") && stored.characters().contains("验收角色"),
+                    "favorite should preserve recommendation metadata");
             runOnMainSync(() -> {
                 PageStrip pages = (PageStrip) find(launched.getWindow().getDecorView(), view -> view instanceof PageStrip);
                 pages.jump(3, 0);

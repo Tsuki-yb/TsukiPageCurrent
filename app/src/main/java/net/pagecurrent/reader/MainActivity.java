@@ -515,7 +515,7 @@ public final class MainActivity extends Activity {
 
     private String discoverNote() {
         if (query.order().equals(ReaderStore.Query.PERSONAL)) {
-            return personalFallback ? "暂无相似项 · 显示点赞榜" : "根据收藏标签";
+            return personalFallback ? "暂无相似项 · 显示点赞榜" : "根据你的收藏";
         }
         return query.text().isEmpty() ? ORDER_NAMES[index(ORDERS, query.order())] + " · "
                 + PERIOD_NAMES[index(PERIODS, query.period())] : query.text();
@@ -1112,6 +1112,7 @@ public final class MainActivity extends Activity {
         albumJob = repo.albumIndex(book.id(), refresh, (value, error) -> {
             if (!screen.equals("reader") || opening != book) return;
             if (error != null || value.parts().isEmpty()) { retryBook(book, error); return; }
+            personalDirty |= store.refreshFavorite(value.book());
             plan = value;
             incoming = new ReaderRepository.Album(value.book(), value.author(), new ArrayList<>(), new ArrayList<>());
             openingStatus.setText("正在打开首章，后续章节将继续加载…");
@@ -1361,7 +1362,7 @@ public final class MainActivity extends Activity {
             if (error != null) {
                 status.setText("相似作品加载失败 · 点此重试");
                 status.setOnClickListener(view -> loadRelated());
-            } else if (page.items().isEmpty()) status.setText("暂未找到有共同标签的作品");
+            } else if (page.items().isEmpty()) status.setText("暂未找到相似作品");
             else {
                 panel.removeView(status);
                 addRelatedCards(current, panel, page.items());

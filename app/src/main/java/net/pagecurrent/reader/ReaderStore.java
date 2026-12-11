@@ -6,20 +6,29 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 final class ReaderStore {
-    record Book(String id, String title, List<String> tags, String author) {
+    record Book(String id, String title, List<String> tags, String author, List<String> works, List<String> characters) {
         Book(String id, String title, List<String> tags) { this(id, title, tags, ""); }
+        Book(String id, String title, List<String> tags, String author) {
+            this(id, title, tags, author, Collections.emptyList(), Collections.emptyList());
+        }
 
         static Book read(JSONObject data) throws JSONException {
             String id = data.getString("id");
             if (!id.matches("[0-9]+")) throw new JSONException("Invalid book ID");
-            return new Book(id, data.getString("title"), strings(data.optJSONArray("tags")), data.optString("author"));
+            return new Book(id, data.getString("title"), strings(data.optJSONArray("tags")), data.optString("author"),
+                    strings(data.optJSONArray("works")), strings(data.optJSONArray("characters")));
         }
 
         JSONObject json() throws JSONException {
-            return new JSONObject().put("id", id).put("title", title).put("tags", new JSONArray(tags)).put("author", author);
+            JSONObject result = new JSONObject().put("id", id).put("title", title)
+                    .put("tags", new JSONArray(tags)).put("author", author);
+            if (!works.isEmpty()) result.put("works", new JSONArray(works));
+            if (!characters.isEmpty()) result.put("characters", new JSONArray(characters));
+            return result;
         }
     }
 
@@ -195,6 +204,27 @@ final class ReaderStore {
     void toggle(Book book) {
         List<Book> items = favorites();
         if (!items.removeIf(item -> item.id().equals(book.id()))) items.add(0, book);
+        saveFavorites(items);
+    }
+
+    boolean refreshFavorite(Book book) {
+        List<Book> items = favorites();
+        for (int index = 0; index < items.size(); index++) {
+            Book saved = items.get(index);
+            if (!saved.id().equals(book.id())) continue;
+            Book updated = new Book(book.id(), book.title(), book.tags().isEmpty() ? saved.tags() : book.tags(),
+                    book.author().isEmpty() ? saved.author() : book.author(),
+                    book.works().isEmpty() ? saved.works() : book.works(),
+                    book.characters().isEmpty() ? saved.characters() : book.characters());
+            if (saved.equals(updated)) return false;
+            items.set(index, updated);
+            saveFavorites(items);
+            return true;
+        }
+        return false;
+    }
+
+    private void saveFavorites(List<Book> items) {
         JSONArray array = new JSONArray();
         try {
             for (Book item : items) array.put(item.json());

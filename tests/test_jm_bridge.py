@@ -16,7 +16,9 @@ class Album(list):
     album_id = "123"
     name = "示例"
     tags = ["样例"]
-    author = "示例作者"
+    authors = ["示例作者", "合著者"]
+    works = ["原作"]
+    actors = ["角色"]
 
 
 class Chapter(list):
@@ -90,6 +92,115 @@ class BridgeTests(unittest.TestCase):
         results = json.loads(jm_bridge.recommend("[]", 1, True))
         self.assertTrue(results["fallback"])
         self.assertEqual(results["items"][0]["id"], "2")
+
+    def test_personal_queries_cover_different_interests_with_only_three_searches(self):
+        self.client.search.return_value = JmSearchPage([("7", {"name": "推荐作品"})], 500)
+        seeds = [
+            {"id": "1", "tags": ["奇幻", "冒险", "魔法", "冒险", "中文"]},
+            {"id": "2", "tags": ["推理"]},
+            {"id": "3", "tags": ["科幻"]},
+        ]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 2, True))
+        requests = self.client.search.call_args_list
+        self.assertEqual(len(requests), 3)
+        self.assertTrue({"科幻", "推理"} <= {request.args[0] for request in requests})
+        self.assertTrue(all(request.args[1] == 2 for request in requests))
+        self.assertEqual([row["id"] for row in results["items"]], ["7"])
+        self.assertEqual(results["next"], 3)
+        self.client.categories_filter.assert_not_called()
+        self.client.get_album_detail.assert_not_called()
+
+    def test_related_uses_author_when_tags_are_generic_and_filters_partial_names(self):
+        self.client.search.return_value = JmSearchPage([
+            ("2", {"name": "同作者", "author": " ＭＯＯＮ "}),
+            ("3", {"name": "同名片段", "author": "Moonlight"}),
+            ("4", {"name": "作者未返回"}),
+        ], 3)
+        seeds = [{"id": "1", "tags": ["同人", "汉化"], "author": "Moon、未知"}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, False))
+        self.assertEqual([row["id"] for row in results["items"]], ["2", "4"])
+        self.client.search.assert_called_once_with("Moon", 1, jm_bridge.SCOPES["author"],
+                                                   jm_bridge.JM.ORDER_BY_LIKE, jm_bridge.JM.TIME_ALL,
+                                                   jm_bridge.JM.CATEGORY_ALL, None)
+
+    def test_related_merges_metadata_and_prefers_multiple_verified_matches(self):
+        def catalogue(term, *_):
+            rows = {
+                "night": [("9", {"name": "单项", "tags": ["night"]}),
+                          ("8", {"name": "多项", "tags": ["ＮＩＧＨＴ"]})],
+                "stars": [("8", {"name": "多项", "tags": ["stars", "night"]})],
+                "Moon": [("8", {"name": "多项", "author": "Moon"})],
+            }
+            return JmSearchPage(rows[term], len(rows[term]))
+        self.client.search.side_effect = catalogue
+        seeds = [{"id": "1", "tags": ["night", "stars", "world"], "author": "Moon"}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, False))
+        self.assertEqual([row["id"] for row in results["items"]], ["8", "9"])
+        self.assertEqual(results["items"][0]["author"], "Moon")
+        self.assertEqual(results["items"][0]["tags"], ["ＮＩＧＨＴ", "stars"])
+
+    def test_related_weights_author_work_and_character_above_single_tag(self):
+        def catalogue(term, page, scope, *_):
+            rows = {
+                "Moon": [("2", {"name": "同一作者", "author": "Moon"}),
+                         ("3", {"name": "多项关联", "author": "Moon", "works": ["星空剧场"]})],
+                "星空剧场": [("3", {"name": "多项关联", "works": ["星空剧场"]})],
+                "青羽": [("4", {"name": "仅标签", "actors": ["青羽"], "tags": ["冒险"]}),
+                         ("3", {"name": "多项关联", "actors": ["青羽"]})],
+            }
+            self.assertEqual(scope, {"Moon": 2, "星空剧场": 1, "青羽": 4}[term])
+            return JmSearchPage(rows[term], len(rows[term]))
+        self.client.search.side_effect = catalogue
+        seeds = [{"id": "1", "tags": ["冒险"], "author": "Moon", "works": ["星空剧场"], "characters": ["青羽"]}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, False))
+        self.assertEqual([row["id"] for row in results["items"]], ["3", "4", "2"])
+        self.assertEqual(results["items"][0]["characters"], ["青羽"])
+
+    def test_same_author_outweighs_a_single_popular_tag_hit(self):
+        def catalogue(term, *_):
+            rows = ([("2", {"name": "同作者", "author": "Moon"})] if term == "Moon" else
+                    [("3", {"name": "同标签", "tags": ["冒险"]})])
+            return JmSearchPage(rows, 1)
+        self.client.search.side_effect = catalogue
+        seeds = [{"id": "1", "tags": ["冒险"], "author": "Moon"}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, False))
+        self.assertEqual([row["id"] for row in results["items"]], ["2", "3"])
+
+    def test_personal_deduplicates_editions_and_varies_top_authors(self):
+        self.client.search.return_value = JmSearchPage([
+            ("2", {"name": "月夜之歌", "author": "甲"}),
+            ("3", {"name": "云端日记", "author": "甲"}),
+            ("4", {"name": "云端 · 日记", "author": "甲"}),
+            ("5", {"name": "云端日记", "author": "乙"}),
+            ("6", {"name": "银河漫步", "author": "乙"}),
+            ("7", {"name": "银河·漫步", "author": "乙"}),
+        ], 6)
+        seeds = [{"id": "1", "title": "月夜·之歌", "tags": ["星空"], "author": "甲"}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, True))
+        self.assertEqual([row["id"] for row in results["items"]], ["3", "5", "6"])
+
+    def test_broader_lookup_is_bounded_and_requires_matching_metadata(self):
+        def catalogue(term, page, scope, *_):
+            if scope != jm_bridge.SCOPES["all"]:
+                return JmSearchPage([], 0)
+            return JmSearchPage([
+                ("2", {"name": "night"}),
+                ("3", {"name": "候选", "tags": [term.upper()]}),
+            ], 2)
+        self.client.search.side_effect = catalogue
+        seeds = [{"id": "1", "tags": ["night", "stars", "clouds", "planet"]}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, False))
+        self.assertEqual([row["id"] for row in results["items"]], ["3"])
+        self.assertEqual(self.client.search.call_count, 4)
+
+    def test_recommendations_keep_matches_when_one_search_times_out(self):
+        self.client.search.side_effect = [http_errors.Timeout("source down"),
+                                          JmSearchPage([("7", {"name": "可用条目"})], 1)]
+        seeds = [{"id": "1", "tags": ["night", "stars"]}]
+        results = json.loads(jm_bridge.recommend(json.dumps(seeds), 1, True))
+        self.assertEqual([row["id"] for row in results["items"]], ["7"])
+        self.assertFalse(results.get("fallback", False))
+        self.client.categories_filter.assert_not_called()
 
     def test_preview_fetches_first_image_of_first_nonempty_chapter_only(self):
         self.client.get_album_detail.return_value = Album([SimpleNamespace(photo_id=photo_id) for photo_id in ("123", "124", "125")])
