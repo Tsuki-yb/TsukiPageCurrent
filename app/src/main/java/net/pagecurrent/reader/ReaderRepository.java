@@ -185,6 +185,7 @@ final class ReaderRepository {
                     long revision = resultCache.generation();
                     String payload = fetch.call();
                     SearchPage value = parseSearch(new JSONObject(payload));
+                    if (input != null && request.cancelled) return value;
                     if (!value.items().isEmpty()) resultCache.write(key, payload, revision);
                     else resultCache.remove(key, revision);
                     return value;
