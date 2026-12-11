@@ -47,6 +47,7 @@ final class OfflineDownloads {
         if (running != null && running.book.id().equals(book.id())) stop();
         store.offline(book, status);
         syncPins();
+        disk.execute(store::flushOffline);
         changed.run();
         pump();
     }

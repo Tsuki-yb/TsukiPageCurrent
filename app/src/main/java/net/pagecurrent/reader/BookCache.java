@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32;
 
 final class BookCache {
     enum Kind { COVER, CONTENTS, PAGES }
@@ -71,9 +72,21 @@ final class BookCache {
         return target == null ? null : read(target);
     }
 
-    synchronized boolean hasImage(String id, String name) {
-        File target = peek(id, Kind.PAGES, name);
-        return target != null && validImage(target);
+    boolean hasImage(String id, String name) {
+        File target;
+        long length;
+        long modified;
+        synchronized (this) {
+            target = peek(id, Kind.PAGES, name);
+            if (target == null) return false;
+            length = target.length();
+            modified = target.lastModified();
+        }
+        if (validPngChunks(target)) return true;
+        synchronized (this) {
+            if (target.length() == length && target.lastModified() == modified) target.delete();
+        }
+        return false;
     }
 
     synchronized File image(String id, Kind kind, String name) {
@@ -94,6 +107,38 @@ final class BookCache {
             input.seek(input.length() - 12);
             return input.readInt() == 0 && input.readInt() == 0x49454e44 && input.readInt() == 0xae426082;
         } catch (IOException ignored) { return false; }
+    }
+
+    private static boolean validPngChunks(File target) {
+        try (RandomAccessFile input = new RandomAccessFile(target, "r")) {
+            long size = input.length();
+            if (size < 45 || input.readLong() != 0x89504e470d0a1a0aL) return false;
+            CRC32 crc = new CRC32();
+            byte[] buffer = new byte[8192];
+            boolean header = false;
+            boolean data = false;
+            while (size - input.getFilePointer() >= 12) {
+                int bytes = input.readInt();
+                input.readFully(buffer, 0, 4);
+                int type = ((buffer[0] & 255) << 24) | ((buffer[1] & 255) << 16)
+                        | ((buffer[2] & 255) << 8) | (buffer[3] & 255);
+                if (bytes < 0 || bytes > size - input.getFilePointer() - 4) return false;
+                if (!header && (type != 0x49484452 || bytes != 13)) return false;
+                header = true;
+                crc.reset();
+                crc.update(buffer, 0, 4);
+                for (int left = bytes; left > 0; ) {
+                    int count = Math.min(left, buffer.length);
+                    input.readFully(buffer, 0, count);
+                    crc.update(buffer, 0, count);
+                    left -= count;
+                }
+                if ((int) crc.getValue() != input.readInt()) return false;
+                if (type == 0x49444154) data = true;
+                if (type == 0x49454e44) return data && bytes == 0 && input.getFilePointer() == size;
+            }
+        } catch (IOException ignored) {}
+        return false;
     }
 
     synchronized JSONObject json(String id, String name) {

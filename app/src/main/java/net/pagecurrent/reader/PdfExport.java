@@ -70,8 +70,13 @@ final class PdfExport {
                 PdfWriter pdf = new PdfWriter(output, total);
                 for (int index = 0; index < total; index++) {
                     if (closed) throw new IOException("Export closed");
-                    File image = awaitImage(album.pages().get(index).media());
-                    Bitmap bitmap = ReaderRepository.bitmap(image, 1600, 3500);
+                    ReaderRepository.Media page = album.pages().get(index).media();
+                    File image = awaitImage(page);
+                    if (!repo.cache.hasImage(page.albumId(), page.key() + ".png")) {
+                        image = awaitImage(page);
+                        if (!repo.cache.hasImage(page.albumId(), page.key() + ".png")) throw new IOException("Invalid page");
+                    }
+                    Bitmap bitmap = ReaderRepository.bitmap(image, 1600, 3500, 5_000_000, 2f);
                     if (bitmap == null) throw new IOException("Unreadable page");
                     try {
                         ByteArrayOutputStream jpeg = new ByteArrayOutputStream();

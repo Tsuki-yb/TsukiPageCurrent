@@ -565,16 +565,20 @@ public final class MainActivity extends Activity {
             TextView label = offlineLabels.get(id);
             if (label == null) continue;
             String progress = offline.runningDetail(id);
+            if (item.status() != ReaderStore.OfflineStatus.READY) label.setTag(null);
             switch (item.status()) {
                 case QUEUED -> label.setText(progress.isEmpty() ? "等待下载 · 点此管理" : progress);
                 case PAUSED -> label.setText("已暂停 · 点此继续");
                 case FAILED -> label.setText("下载未完成 · 点此重试");
                 case READY -> {
+                    if (label.getTag() != null) continue;
+                    Object check = new Object();
+                    label.setTag(check);
                     label.setText("正在校验离线文件…");
                     cacheWork.execute(() -> {
                         ReaderRepository.OfflineState state = repo.inspectOffline(id);
                         ui.post(() -> {
-                            if (!screen.equals("library") || offlineLabels.get(id) != label) return;
+                            if (!screen.equals("library") || offlineLabels.get(id) != label || label.getTag() != check) return;
                             ReaderStore.Offline current = offline.entry(id);
                             if (current == null || current.status() != ReaderStore.OfflineStatus.READY) return;
                             label.setText(state.complete() ? "可离线阅读 · " + state.total() + " 页"
@@ -1283,6 +1287,11 @@ public final class MainActivity extends Activity {
         ReaderStore.Progress anchor = currentProgress();
         super.onConfigurationChanged(config);
         if (anchor != null) restoreProgress(anchor);
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (repo != null && level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN) repo.bitmaps.clear();
     }
     @Override protected void onResume() {
         super.onResume();

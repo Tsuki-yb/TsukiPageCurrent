@@ -23,7 +23,7 @@ def _client(alternate=False):
         JmModuleConfig.disable_jm_log()
         option = JmOption.construct({"log": False, "client": {
             "impl": "api", "retry_times": 1,
-            "postman": {"type": "requests", "meta_data": {"timeout": (4, 8)}},
+            "postman": {"type": "requests-session", "meta_data": {"timeout": (4, 8)}},
         }})
         domains = list(JmModuleConfig.DOMAIN_API_LIST)
         if alternate and len(domains) > 1:
@@ -212,6 +212,20 @@ def fetch_image(url, target):
     if not url.startswith("https://"):
         raise ValueError("HTTPS image required")
     starting = time.monotonic()
+    for attempt in range(2):
+        try:
+            _stream_image(url, target, starting)
+            return
+        except (ValueError, OSError) as error:
+            # Only retry an interrupted HTTPS transfer. Invalid images and HTTP errors fail immediately.
+            if isinstance(error, ValueError) or attempt or time.monotonic() - starting > 20:
+                raise
+            from requests.exceptions import ChunkedEncodingError, ConnectionError, SSLError, Timeout
+            if isinstance(error, SSLError) or not isinstance(error, (ConnectionError, Timeout, ChunkedEncodingError)):
+                raise
+
+
+def _stream_image(url, target, starting):
     headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
     with _client().postman.get(url, headers=headers, stream=True) as response:
         response.raise_for_status()

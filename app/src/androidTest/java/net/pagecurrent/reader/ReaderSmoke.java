@@ -47,6 +47,7 @@ public final class ReaderSmoke extends Instrumentation {
     private String liveAlbum;
     private int livePages;
     private int proxyPort;
+    private String scenario;
     private static final String FIXTURE = """
             from PIL import Image, ImageDraw
             from shutil import copyfile
@@ -116,6 +117,7 @@ public final class ReaderSmoke extends Instrumentation {
         liveAlbum = args.getString("liveAlbum");
         if (liveAlbum != null) livePages = Integer.parseInt(args.getString("livePages", "0"));
         proxyPort = Integer.parseInt(args.getString("proxyPort", "0"));
+        scenario = args.getString("scenario", "");
         start();
     }
 
@@ -125,6 +127,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (!scenario.isEmpty()) {
+                verifyResilience(context);
+                result.putString("stream", "\nPASS " + scenario + ": chapter gaps, stable anchors and durable offline cache\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (liveAlbum != null) {
                 verifyLive(context);
                 result.putString("stream", "\nPASS LIVE: recommendations (likes, latest, weekly views), first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
@@ -148,6 +156,7 @@ public final class ReaderSmoke extends Instrumentation {
             store.clear("favorites");
             store.clear("reading");
             store.clear("queries");
+            store.clear("offline");
             store.remember(new ReaderStore.Query("离线历史测试", "tag", "tf", "a"));
             File cacheRoot = new File(context.getFilesDir(), "book-cache");
             BookCache disk = new BookCache(cacheRoot, new File(context.getCacheDir(), "pages"), 30);
@@ -327,6 +336,112 @@ public final class ReaderSmoke extends Instrumentation {
             if (document != null) context.getContentResolver().delete(document, null, null);
             if (activity != null) runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyResilience(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.previews(false);
+        store.recommendation(ReaderStore.Query.HOME);
+        store.readerAhead(0);
+        File cacheRoot = new File(context.getFilesDir(), "book-cache");
+        File last = new File(cacheRoot, "1/PAGES/p-104-1.png");
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject bridge = python.getModule("jm_bridge");
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (scenario.equals("reopened")) {
+            python.getBuiltins().callAttr("exec", """
+                    def unavailable(*args):
+                        raise AssertionError('Unexpected network attempt')
+                    search = album_index = pages_for_chapter = fetch_image = unavailable
+                    """, bridge.get("__dict__"));
+            verify(store.offline().stream().anyMatch(item -> item.status() == ReaderStore.OfflineStatus.READY),
+                    "offline task lost after process restart");
+            MainActivity reopened = (MainActivity) startActivitySync(intent);
+            try {
+                click(reopened, exact("▤  书架"), false);
+                click(reopened, exact("离线"), false);
+                await(() -> locate(reopened, exact("可离线阅读 · 4 页")) != null, "verified offline book after force-stop");
+                typeFilter(reopened, "筛选标题、标签或 JM ID", "does not exist");
+                verify(locate(reopened, exact("没有匹配记录")) != null, "offline shelf filter");
+                typeFilter(reopened, "筛选标题、标签或 JM ID", "JM 1 QA");
+                click(reopened, exact("离线验收样例 1"), true);
+                await(() -> firstPage(reopened) == 2 && displayedBitmap(reopened, 2) != null
+                        && Math.abs(fraction(reopened) - .42f) < .035f, "chapter and in-page offset after process restart");
+                verify(last.isFile(), "idle expiry removed explicitly saved offline data");
+            } finally { runOnMainSync(reopened::finish); }
+            return;
+        }
+        store.clear("offline");
+        store.clear("reading");
+        new BookCache(cacheRoot, new File(context.getCacheDir(), "pages"), 30).clear(null, null);
+        new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
+        python.getBuiltins().callAttr("exec", FIXTURE + """
+
+                gap = True
+                def album_index(album_id, refresh=False):
+                    return _json(dict(book=dict(id=album_id, title='离线验收样例 1', tags=['QA']),
+                                      author='QA', parts=['101', '102', '103', '104']))
+
+                def pages_for_chapter(chapter_id):
+                    pages = [] if chapter_id == '102' and gap else [
+                        dict(key=f'p-{chapter_id}-1', url=f'https://example.test/{chapter_id}', scramble=1)]
+                    return _json(dict(title=f'章节 {chapter_id}', pages=pages))
+
+                def fetch_image(url, target):
+                    if url.endswith('104'):
+                        time.sleep(1.3)
+                    Image.new('RGB', (420, 2800), '#373b61').save(target, format='PNG')
+                """, bridge.get("__dict__"));
+        MainActivity opened = (MainActivity) startActivitySync(intent);
+        try {
+            click(opened, exact("离线验收样例 1"), true);
+            await(() -> locate(opened, exact("1 章加载失败 · 可继续阅读，点此重试")) != null, "empty middle chapter");
+            click(opened, exact("保存 PDF"), false);
+            verify(locate(opened, exact("保存 PDF")) != null, "PDF starts with a missing chapter");
+            click(opened, exact("目录"), false);
+            selectDialogItem("章节 103  ·  第 2 页");
+            await(() -> displayedBitmap(opened, 1) != null, "read chapter after failed chapter");
+            runOnMainSync(() -> strip(opened).jumpFraction(1, .42f));
+            await(() -> Math.abs(fraction(opened) - .42f) < .035f, "fixture scroll inside tall page");
+            await(() -> {
+                ReaderStore.Progress saved = store.progress("1");
+                return saved != null && saved.chapterId().equals("103") && Math.abs(saved.fraction() - .42f) < .035f;
+            }, "persist stable chapter and fractional location");
+            bridge.put("gap", false);
+            click(opened, exact("1 章加载失败 · 可继续阅读，点此重试"), false);
+            await(() -> firstPage(opened) == 2 && Math.abs(fraction(opened) - .42f) < .035f,
+                    "chapter inserted before anchor without moving the reading location");
+            File middle = new File(cacheRoot, "1/PAGES/p-103-1.png");
+            try (FileOutputStream damaged = new FileOutputStream(middle)) { damaged.write(new byte[]{1, 2, 3}); }
+            click(opened, view -> "离线下载与管理".contentEquals(
+                    view.getContentDescription() == null ? "" : view.getContentDescription()), false);
+            selectDialogItem("下载离线版");
+            await(() -> store.offline().stream().anyMatch(item -> item.status() == ReaderStore.OfflineStatus.QUEUED),
+                    "persist requested offline task");
+        } finally { runOnMainSync(opened::finish); }
+        MainActivity resumed = (MainActivity) startActivitySync(intent);
+        try {
+            click(resumed, exact("▤  书架"), false);
+            click(resumed, exact("离线"), false);
+            await(() -> locate(resumed, exact("可离线阅读 · 4 页")) != null, "offline download resumed after reopening");
+            verify(last.isFile() && new File(cacheRoot, "1/PAGES/p-103-1.png").length() > 3, "offline run repaired corrupt cache");
+            verify(last.setLastModified(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(31)), "age pinned image");
+        } finally { runOnMainSync(resumed::finish); }
+    }
+
+    private int firstPage(MainActivity activity) {
+        int[] page = {-1};
+        runOnMainSync(() -> { PageStrip rail = strip(activity); if (rail != null) page[0] = rail.first(); });
+        return page[0];
+    }
+
+    private float fraction(MainActivity activity) {
+        float[] fraction = {-1};
+        runOnMainSync(() -> { PageStrip rail = strip(activity); if (rail != null) fraction[0] = rail.pageFraction(); });
+        return fraction[0];
     }
 
     private void verifyRewindUsesDecodedImage(MainActivity activity, int later) {

@@ -190,6 +190,8 @@ final class ReaderStore {
         } catch (JSONException ignored) {}
     }
 
+    void flushOffline() { prefs.edit().commit(); }
+
     void toggle(Book book) {
         List<Book> items = favorites();
         if (!items.removeIf(item -> item.id().equals(book.id()))) items.add(0, book);
