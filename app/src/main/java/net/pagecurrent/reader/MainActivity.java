@@ -242,7 +242,7 @@ public final class MainActivity extends Activity {
                 if (order == PERSONAL_ORDER && !draft.trim().isEmpty()) {
                     order = 0;
                     TextView chip = findViewById(R.id.discover_order);
-                    if (chip != null) chip.setText(ORDER_NAMES[order] + " ▾");
+                    if (chip != null) chip.setText(ORDER_NAMES[order]);
                 }
             }
             @Override public void afterTextChanged(android.text.Editable text) {}
@@ -256,12 +256,15 @@ public final class MainActivity extends Activity {
                     && event.getAction() == KeyEvent.ACTION_DOWN)) { submit(input); return true; }
             return false;
         });
-        header.addView(inputRow);
-        gap(header, 8);
+        boolean shortWideWindow = discoveryHeight < 420 && discoveryWidth >= 540;
+        if (!shortWideWindow) {
+            header.addView(inputRow);
+            gap(header, 8);
+        }
         LinearLayout filters = row();
         TextView modeChip = chip(MODE_NAMES[mode], () -> choose("搜索范围", MODE_NAMES, mode, selected -> {
             mode = selected;
-            ((TextView) filters.getChildAt(0)).setText(MODE_NAMES[mode] + " ▾");
+            ((TextView) filters.getChildAt(0)).setText(MODE_NAMES[mode]);
         }));
         TextView orderChip = chip(ORDER_NAMES[order], () -> {
             boolean recommendation = draft.trim().isEmpty();
@@ -269,7 +272,7 @@ public final class MainActivity extends Activity {
             choose("排序", choices, order, selected -> {
                 order = selected;
                 if (recommendation) updateRecommendation();
-                else ((TextView) filters.getChildAt(2)).setText(ORDER_NAMES[order] + " ▾");
+                else ((TextView) filters.getChildAt(2)).setText(ORDER_NAMES[order]);
             });
         });
         orderChip.setId(R.id.discover_order);
@@ -280,12 +283,18 @@ public final class MainActivity extends Activity {
                 if (recommendation) {
                     if (selected != 0) order = index(ORDERS, "mv");
                     updateRecommendation();
-                } else ((TextView) filters.getChildAt(4)).setText(PERIOD_NAMES[period] + " ▾");
+                } else ((TextView) filters.getChildAt(4)).setText(PERIOD_NAMES[period]);
             });
         });
         filters.addView(modeChip, weight()); space(filters, 6); filters.addView(orderChip, weight());
         space(filters, 6); filters.addView(periodChip, weight());
-        header.addView(filters);
+        if (shortWideWindow) {
+            LinearLayout tools = row();
+            tools.addView(inputRow, weight());
+            space(tools, 8);
+            tools.addView(filters, weight());
+            header.addView(tools);
+        } else header.addView(filters);
         gap(header, 10);
         LinearLayout summary = row();
         summary.addView(label(query.text().isEmpty() ? "推荐" : "搜索结果", 20, INK, true), weight());
@@ -502,7 +511,6 @@ public final class MainActivity extends Activity {
         gap(column, 16);
         LinearLayout tabs = row();
         tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
-        tabs.setBackground(shape(SURFACE_LOW, 18, STROKE));
         String[] keys = {"favorites", "reading", "queries", "offline"};
         String[] labels = {"收藏", "观看历史", "搜索历史", "离线"};
         for (int position = 0; position < keys.length; position++) {
@@ -513,12 +521,21 @@ public final class MainActivity extends Activity {
                 if (!libraryTab.equals(key)) { libraryTab = key; library(); }
             });
             tab.setTextSize(13);
+            tab.setPadding(dp(6), dp(5), dp(6), dp(5));
+            tab.setSingleLine(true);
+            tab.setMinWidth(dp(48));
             tab.setTextColor(active ? VIOLET : MUTED);
             tab.setBackground(touch(active ? SELECTED : Color.TRANSPARENT, 14, 0));
             tab.setSelected(active);
-            tabs.addView(tab, weight());
+            tabs.addView(tab, new LinearLayout.LayoutParams(-2, -2, 1));
         }
-        column.addView(tabs);
+        android.widget.HorizontalScrollView tabStrip = new android.widget.HorizontalScrollView(this);
+        tabStrip.setFillViewport(true);
+        tabStrip.setHorizontalScrollBarEnabled(false);
+        tabStrip.setBackground(shape(SURFACE_LOW, 18, STROKE));
+        tabStrip.setClipToOutline(true);
+        tabStrip.addView(tabs, new FrameLayout.LayoutParams(-2, -2));
+        column.addView(tabStrip);
         gap(column, 10);
         LinearLayout entries = insetColumn(0, 0, 0);
         String hint = libraryTab.equals("queries") ? "筛选关键词、搜索范围或排序" : "筛选标题、标签或 JM ID";
@@ -799,6 +816,7 @@ public final class MainActivity extends Activity {
                     new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
             item.addView(iconPill, new LinearLayout.LayoutParams(dp(59), dp(29)));
             TextView text = label(titles[position], 12, selected ? INK : MUTED, selected);
+            text.setGravity(Gravity.CENTER);
             text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(text);
             item.setOnClickListener(view -> {
@@ -1667,9 +1685,17 @@ public final class MainActivity extends Activity {
     }
 
     private TextView chip(String value, Runnable action) {
-        TextView chip = button(value + " ▾", false, action);
+        TextView chip = button(value, false, action);
         chip.setTextSize(13);
         chip.setTextColor(VIOLET);
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
+        chip.setPadding(dp(5), dp(5), dp(5), dp(5));
+        android.graphics.drawable.Drawable arrow = getDrawable(R.drawable.ic_dropdown).mutate();
+        arrow.setTint(VIOLET);
+        arrow.setBounds(0, 0, dp(9), dp(9));
+        chip.setCompoundDrawablePadding(dp(3));
+        chip.setCompoundDrawablesRelative(null, null, arrow, null);
         chip.setBackground(touch(SURFACE_LOW, 15, STROKE));
         return chip;
     }

@@ -229,22 +229,22 @@ public final class ReaderSmoke extends Instrumentation {
             verify(module.get("body_calls").toInt() == 0 && module.get("catalogue_calls").toInt() == 0,
                     "homepage opened the reader or downloaded body images");
             verify(module.get("search_calls").asList().size() == 1, "initial layout requested another result page");
-            click(launched, exact("最多点赞 ▾"), false);
+            click(launched, exact("最多点赞"), false);
             selectDialogItem("最新发布");
             await(() -> locate(launched, exact("最新验收 1")) != null, "latest recommendations without submitting");
-            click(launched, exact("全部时间 ▾"), false);
+            click(launched, exact("全部时间"), false);
             selectDialogItem("本周");
             await(() -> locate(launched, exact("浏览验收 w 1")) != null, "weekly views recommendations");
-            click(launched, exact("最多浏览 ▾"), false);
+            click(launched, exact("最多浏览"), false);
             selectDialogItem("图片最多");
             await(() -> locate(launched, exact("图片验收 1")) != null, "picture count recommendations");
-            click(launched, exact("图片最多 ▾"), false);
+            click(launched, exact("图片最多"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("点赞兜底")) != null, "personal recommendations without favorites");
             typeFilter(launched, "名称、标签或 JM ID", "测试");
-            click(launched, exact("最多点赞 ▾"), false);
+            click(launched, exact("最多点赞"), false);
             selectDialogItem("最新发布");
-            await(() -> locate(launched, exact("最新发布 ▾")) != null, "staged keyword ordering");
+            await(() -> locate(launched, exact("最新发布")) != null, "staged keyword ordering");
             verify(locate(launched, exact("点赞兜底")) != null, "changing filters with typed keyword submitted it");
             click(launched, exact("搜索"), false);
             await(() -> locate(launched, exact("关键词命中 1")) != null, "keyword search after recommendation");
@@ -299,7 +299,7 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("保存 PDF"), false);
             await(() -> validPdf(context, output), "saved and renderable PDF");
             click(launched, exact("‹"), false);
-            click(launched, exact("最多点赞 ▾"), false);
+            click(launched, exact("最多点赞"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("收藏推荐验收")) != null, "personal recommendations based on favorite");
             click(launched, view -> view.getId() == R.id.nav_library, false);
@@ -650,7 +650,7 @@ public final class ReaderSmoke extends Instrumentation {
                 click(reopened, exact("离线验收样例 1"), false);
                 selectDialogItem("按作者或标签搜索");
                 selectDialogItem("标签 · QA");
-                await(() -> locate(reopened, exact("标签 ▾")) != null, "tag search opened from reader");
+                await(() -> locate(reopened, exact("标签")) != null, "tag search opened from reader");
                 runOnMainSync(reopened::onBackPressed);
                 await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
                         "back to the original page from metadata search");
@@ -826,16 +826,16 @@ public final class ReaderSmoke extends Instrumentation {
                 verify(entry.count(BookCache.Kind.CONTENTS) == 0 && entry.count(BookCache.Kind.PAGES) == 0,
                         "recommendation stored chapter or body");
             }
-            click(activity, exact("最多点赞 ▾"), false);
+            click(activity, exact("最多点赞"), false);
             selectDialogItem("最新发布");
             await(() -> firstResult(activity) != null && locate(activity, exact("最新发布 · 全部时间")) != null,
                     750, "live latest recommendations");
-            click(activity, exact("全部时间 ▾"), false);
+            click(activity, exact("全部时间"), false);
             selectDialogItem("本周");
             await(() -> firstResult(activity) != null && locate(activity, exact("最多浏览 · 本周")) != null,
                     750, "live weekly views");
             typeFilter(activity, "名称、标签或 JM ID", liveAlbum);
-            click(activity, exact("全站 ▾"), false);
+            click(activity, exact("全站"), false);
             selectDialogItem("JM ID");
             click(activity, exact("搜索"), false);
             await(() -> firstResult(activity) != null && new File(root, liveAlbum + "/COVER/c-" + liveAlbum + ".png").isFile(),
