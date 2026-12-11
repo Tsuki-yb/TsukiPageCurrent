@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -84,6 +85,8 @@ public final class MainActivity extends Activity {
     private final List<ReaderRepository.Ticket> relatedImages = new ArrayList<>();
     private final Map<String, String> libraryFilters = new HashMap<>();
     private final Map<String, TextView> offlineLabels = new HashMap<>();
+    private final List<CoverThumbnail> favoriteCovers = new ArrayList<>();
+    private final Rect coverBounds = new Rect();
     private ReaderStore store;
     private ReaderRepository repo;
     private PdfExport pdf;
@@ -354,6 +357,10 @@ public final class MainActivity extends Activity {
                 resume.setSingleLine(true);
                 resume.setEllipsize(TextUtils.TruncateAt.END);
                 identity.addView(resume, weight());
+                CoverThumbnail cover = new CoverThumbnail(last.book().id(), 31, true);
+                LinearLayout.LayoutParams coverLayout = new LinearLayout.LayoutParams(dp(31), dp(45));
+                coverLayout.setMarginStart(dp(8));
+                identity.addView(cover, coverLayout);
             } else {
                 identity.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
                 identity.addView(label(getString(R.string.brand_wordmark), 11, VIOLET, true));
@@ -380,6 +387,11 @@ public final class MainActivity extends Activity {
         content.addView(resume, new LinearLayout.LayoutParams(-2, -2));
         content.addView(label("第 " + (last.page() + 1) + " / " + last.total() + " 页", 11, VIOLET, false));
         FrameLayout banner = lunarPanel(content);
+        CoverThumbnail cover = new CoverThumbnail(last.book().id(), 50, true);
+        FrameLayout.LayoutParams coverLayout = new FrameLayout.LayoutParams(dp(50), dp(73),
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        coverLayout.setMarginEnd(dp(12));
+        banner.addView(cover, coverLayout);
         banner.setForeground(touch(Color.TRANSPARENT, 22, 0));
         banner.setOnClickListener(view -> openBook(last.book()));
         banner.setContentDescription(resume.getText() + "，第 " + (last.page() + 1) + " 页");
@@ -507,6 +519,9 @@ public final class MainActivity extends Activity {
     private void library() {
         reset("library");
         LinearLayout column = panelScroll();
+        ((ScrollView) column.getParent()).setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            for (CoverThumbnail cover : favoriteCovers) syncFavoriteCover(cover);
+        });
         column.addView(label("我的书架", 30, INK, true));
         gap(column, 16);
         LinearLayout tabs = row();
@@ -567,6 +582,7 @@ public final class MainActivity extends Activity {
     private void renderLibrary(LinearLayout column, String query) {
         column.removeAllViews();
         offlineLabels.clear();
+        favoriteCovers.clear();
         LocalFilter filter = new LocalFilter(query);
         int count = 0;
         if (libraryTab.equals("favorites")) {
@@ -576,8 +592,8 @@ public final class MainActivity extends Activity {
                 if (!matchesBook(filter, book)) continue;
                 count++;
                 String metadata = metadataLine(book);
-                LinearLayout card = addCard(column, book.title(), "JM " + book.id()
-                        + (metadata.isEmpty() ? "" : "  ·  " + metadata), () -> openBook(book));
+                LinearLayout card = favoriteCard(column, book, "JM " + book.id()
+                        + (metadata.isEmpty() ? "" : "  ·  " + metadata));
                 card.setOnLongClickListener(view -> {
                     confirm("移出收藏？", book.title(), () -> {
                         store.toggle(book); personalDirty = true; renderLibrary(column, query);
@@ -645,6 +661,99 @@ public final class MainActivity extends Activity {
                             () -> { store.clear("queries"); renderLibrary(column, query); })));
         }
         if (count == 0 && !query.trim().isEmpty()) addCard(column, "没有匹配记录", "换个关键词，或清空筛选框。", null);
+    }
+
+    private LinearLayout favoriteCard(LinearLayout parent, ReaderStore.Book book, String summary) {
+        LinearLayout card = row();
+        card.setPadding(dp(9), dp(8), dp(12), dp(8));
+        card.setBackground(touch(PANEL, 19, STROKE));
+        card.setFocusable(true);
+        card.setOnClickListener(view -> openBook(book));
+        CoverThumbnail cover = new CoverThumbnail(book.id(), 48, false);
+        card.addView(cover, new LinearLayout.LayoutParams(dp(48), dp(70)));
+        favoriteCovers.add(cover);
+        cover.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                syncFavoriteCover(cover));
+
+        space(card, 12);
+        LinearLayout details = insetColumn(0, 0, 0);
+        TextView heading = cardHeading(book.title(), true);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        details.addView(heading);
+        gap(details, 5);
+        TextView metadata = label(summary, 12, MUTED, false);
+        metadata.setMaxLines(2);
+        metadata.setEllipsize(TextUtils.TruncateAt.END);
+        details.addView(metadata);
+        details.setOnClickListener(view -> card.performClick());
+        details.setOnLongClickListener(view -> card.performLongClick());
+        card.addView(details, weight());
+        parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        gap(parent, 9);
+        return card;
+    }
+
+    private void syncFavoriteCover(CoverThumbnail cover) {
+        cover.setWanted(screen.equals("library") && cover.isAttachedToWindow()
+                && cover.getGlobalVisibleRect(coverBounds) && coverBounds.height() > 0);
+    }
+
+    private final class CoverThumbnail extends FrameLayout {
+        private final String id;
+        private final int requestedWidth;
+        private final boolean resume;
+        private final ImageView picture;
+        private ReaderRepository.Ticket request;
+        private boolean wanted;
+
+        CoverThumbnail(String id, int width, boolean resume) {
+            super(MainActivity.this);
+            this.id = id;
+            this.requestedWidth = dp(width);
+            this.resume = resume;
+            setBackground(shape(SURFACE_LOW, 8, STROKE));
+            setClipToOutline(true);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (resume) setVisibility(GONE);
+            else addView(icon(R.drawable.ic_library, VIOLET), new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            picture = new ImageView(MainActivity.this);
+            picture.setId(resume ? R.id.resume_cover : R.id.favorite_cover);
+            picture.setTag(id);
+            picture.setBackgroundColor(SURFACE_LOW);
+            picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            picture.setVisibility(GONE);
+            addView(picture, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (resume) setWanted(true);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            setWanted(false);
+            super.onDetachedFromWindow();
+        }
+
+        void setWanted(boolean visible) {
+            if (wanted == visible) return;
+            wanted = visible;
+            if (visible) {
+                request = repo.coverThumbnail(id, requestedWidth, !resume && store.previews(), bitmap -> {
+                    if (bitmap == null || !wanted || !isAttachedToWindow()) return;
+                    picture.setImageBitmap(bitmap);
+                    picture.setVisibility(VISIBLE);
+                    setVisibility(VISIBLE);
+                });
+            } else {
+                if (request != null) request.cancel();
+                request = null;
+                picture.setImageDrawable(null);
+                picture.setVisibility(GONE);
+                if (resume) setVisibility(GONE);
+            }
+        }
     }
 
     private void emptyShelf(LinearLayout column, String title, String summary) {
@@ -730,7 +839,7 @@ public final class MainActivity extends Activity {
         LinearLayout previewText = insetColumn(0, 0, 0);
         previewText.addView(label("搜索首图", 16, INK, true));
         gap(previewText, 4);
-        previewText.addView(label("在推荐与搜索结果中显示作品首图。", 12, MUTED, false));
+        previewText.addView(label("在推荐与搜索结果中显示首图，也为可见收藏补载封面。", 12, MUTED, false));
         previews.addView(previewText, weight());
         Switch toggle = new Switch(this);
         toggle.setChecked(store.previews());
@@ -1550,6 +1659,7 @@ public final class MainActivity extends Activity {
 
     private void reset(String target) {
         screen = target;
+        favoriteCovers.clear();
         if (strip != null) { strip.dispose(); strip = null; }
         repo.keepListSlot(target.equals("discover"));
         exportButton = null;
@@ -1575,21 +1685,27 @@ public final class MainActivity extends Activity {
     private LinearLayout addCard(LinearLayout parent, String title, String summary, Runnable action) {
         LinearLayout card = insetColumn(15, 12, 12);
         card.setBackground(action == null ? shape(PANEL, 19, STROKE) : touch(PANEL, 19, STROKE));
-        TextView heading = label(title, 16, INK, true);
+        card.addView(cardHeading(title, action != null));
+        gap(card, 5);
+        card.addView(label(summary, 12, MUTED, false));
         if (action != null) {
+            card.setFocusable(true);
+            card.setOnClickListener(view -> action.run());
+        }
+        parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        gap(parent, 9);
+        return card;
+    }
+
+    private TextView cardHeading(String title, boolean actionable) {
+        TextView heading = label(title, 16, INK, true);
+        if (actionable) {
             android.graphics.drawable.Drawable chevron = getDrawable(R.drawable.ic_chevron).mutate();
             chevron.setTint(MUTED);
             heading.setCompoundDrawablePadding(dp(8));
             heading.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, chevron, null);
-            card.setFocusable(true);
         }
-        card.addView(heading);
-        gap(card, 5);
-        card.addView(label(summary, 12, MUTED, false));
-        if (action != null) card.setOnClickListener(view -> action.run());
-        parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
-        gap(parent, 9);
-        return card;
+        return heading;
     }
 
     private void section(LinearLayout parent, String value) {

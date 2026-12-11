@@ -289,6 +289,49 @@ final class ReaderRepository {
         return subscription;
     }
 
+    Ticket coverThumbnail(String id, int width, boolean allowNetwork, Consumer<Bitmap> done) {
+        Media media = Media.preview(id);
+        PageBitmaps.Key key = PageBitmaps.key(media, width, 256);
+        Deferred request = new Deferred();
+        disk.execute(() -> {
+            if (request.cancelled) return;
+            Bitmap cached = localCover(id, key);
+            ui.post(() -> {
+                if (closed || request.cancelled) return;
+                if (cached != null || !allowNetwork) {
+                    done.accept(cached);
+                    return;
+                }
+                request.delegate = image(media, 16, (file, error) -> {
+                    if (error != null || file == null) { done.accept(null); return; }
+                    disk.execute(() -> {
+                        if (request.cancelled) return;
+                        Bitmap downloaded = bitmaps.decode(key, file);
+                        ui.post(() -> { if (!closed && !request.cancelled) done.accept(downloaded); });
+                    });
+                });
+            });
+        });
+        return request;
+    }
+
+    private Bitmap localCover(String id, PageBitmaps.Key key) {
+        String name = key.image() + ".png";
+        File cover = cache.image(id, BookCache.Kind.COVER, name);
+        if (cover != null) {
+            Bitmap cropped = bitmaps.decode(key, cover);
+            if (cropped != null) return cropped;
+            cache.discardImage(id, BookCache.Kind.COVER, name, cover);
+        }
+        File first = cache.image(id, BookCache.Kind.PAGES, "a-" + id + ".png");
+        if (first == null) return null;
+        PageBitmaps.Key slice = PageBitmaps.firstPageCover(id, key.width());
+        return bitmaps.decode(slice, () -> {
+            try { return decodeTopCover(first, slice.width()); }
+            catch (IOException | RuntimeException unreadable) { return null; }
+        });
+    }
+
     private void findLocalImage(String key, Flight flight, Media media, BookCache.Kind kind) {
         disk.execute(() -> {
             File file = cache.image(media.albumId(), kind, media.key() + ".png");
@@ -377,7 +420,7 @@ final class ReaderRepository {
                 if (bounds.outHeight > coverHeight) {
                     File cropped = cache.temporary(".png");
                     try {
-                        trimCover(partial, cropped, bounds.outWidth, coverHeight);
+                        trimCover(partial, cropped);
                         return cache.commit(media.albumId(), kind, name, cropped, knownBooks.get(media.albumId()), staged.revision());
                     } finally { cropped.delete(); }
                 }
@@ -396,20 +439,27 @@ final class ReaderRepository {
         });
     }
 
-    private static void trimCover(File source, File target, int width, int height) throws IOException {
+    private static void trimCover(File source, File target) throws IOException {
+        Bitmap artwork = decodeTopCover(source, 1200);
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            if (!artwork.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("Cannot encode preview");
+        } finally { artwork.recycle(); }
+    }
+
+    private static Bitmap decodeTopCover(File source, int maxWidth) throws IOException {
         BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(source.getAbsolutePath(), false);
         if (decoder == null) throw new IOException("Invalid preview");
         Bitmap artwork;
         try {
+            int width = decoder.getWidth();
+            int height = Math.min(decoder.getHeight(), Math.max(1, Math.round(width * COVER_ASPECT)));
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = 1;
-            while (width / options.inSampleSize > 1200) options.inSampleSize *= 2;
+            while (width / options.inSampleSize > maxWidth) options.inSampleSize *= 2;
             artwork = decoder.decodeRegion(new Rect(0, 0, width, height), options);
         } finally { decoder.recycle(); }
         if (artwork == null) throw new IOException("Invalid preview region");
-        try (FileOutputStream output = new FileOutputStream(target)) {
-            if (!artwork.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("Cannot encode preview");
-        } finally { artwork.recycle(); }
+        return artwork;
     }
 
     static Bitmap bitmap(File file, int width, int maxEdge) {
@@ -576,7 +626,7 @@ final class ReaderRepository {
     }
 
     private static final class Deferred implements Ticket {
-        private boolean cancelled;
+        private volatile boolean cancelled;
         private Ticket delegate;
         @Override public void cancel() { if (delegate != null) delegate.cancel(); cancelled = true; }
     }

@@ -130,6 +130,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("covers")) {
+                verifyCoverThumbnails(context);
+                result.putString("stream", "\nPASS covers: local resume crop, cached favorites, visible-only fallback and offline placeholder\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("layout")) {
                 verifyPresentation(context);
                 result.putString("stream", "\nPASS layout: responsive masthead, navigation, empty shelf and settings\n");
@@ -358,6 +364,107 @@ public final class ReaderSmoke extends Instrumentation {
         } finally {
             if (document != null) context.getContentResolver().delete(document, null, null);
             if (activity != null) runOnMainSync(activity::finish);
+        }
+    }
+
+    private void verifyCoverThumbnails(Context context) throws Exception {
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject bridge = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE + """
+
+                preview_calls = []
+                def search(*args):
+                    return _json(dict(items=[], next=0))
+
+                def fetch_preview(album_id, target):
+                    preview_calls.append(album_id)
+                    Image.new('RGB', (160, 430), '#332a9f').save(target, format='PNG')
+                    return _json(dict(url='https://example.test/cover', scramble=1))
+                """, bridge.get("__dict__"));
+
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.clear("favorites");
+        store.clear("reading");
+        store.clear("offline");
+        store.previews(true);
+        store.recommendation(ReaderStore.Query.HOME);
+        ReaderStore.Book resume = new ReaderStore.Book("70", "续读本地首图", java.util.Collections.emptyList());
+        store.remember(new ReaderStore.Progress(resume, 2, 14, 0));
+        for (int id = 88; id >= 71; id--) {
+            store.toggle(new ReaderStore.Book(String.valueOf(id), "收藏 " + id, java.util.Collections.emptyList()));
+        }
+        File root = new File(context.getFilesDir(), "book-cache");
+        BookCache cache = BookCache.open(root, new File(context.getCacheDir(), "pages"), 30);
+        for (int id = 70; id <= 89; id++) cache.clear(String.valueOf(id), null);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        writeCoverFixture(new File(root, "70/PAGES/a-70.png"), 700, 0xff38c475);
+        writeCoverFixture(new File(root, "71/PAGES/a-71.png"), 700, 0xff38c475);
+        writeCoverFixture(new File(root, "71/COVER/c-71.png"), 200, 0xff5079d4);
+
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> bitmapForCover(activity, R.id.resume_cover, "70") != null, "resume cover from cached body");
+            Bitmap cropped = bitmapForCover(activity, R.id.resume_cover, "70");
+            verify(cropped.getHeight() <= Math.ceil(cropped.getWidth() * ReaderRepository.COVER_ASPECT)
+                    && cropped.getPixel(0, cropped.getHeight() - 2) == 0xff38c475, "resume displayed later body panels");
+            verify(bridge.get("preview_calls").asList().isEmpty(), "resume tile issued a network cover request");
+            verify(!new File(root, "70/COVER/c-70.png").exists(), "resume rewrote the disk cover cache");
+            screenshot(activity, "qa-resume-cover.png");
+
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            await(() -> bitmapForCover(activity, R.id.favorite_cover, "71") != null, "favorite uses its disk cover");
+            verify(bitmapForCover(activity, R.id.favorite_cover, "71").getPixel(0, 0) == 0xff5079d4,
+                    "favorite replaced an already cropped cover with body art");
+            await(() -> bitmapForCover(activity, R.id.favorite_cover, "72") != null, "favorite fetched its visible missing cover");
+            verify(new File(root, "72/COVER/c-72.png").isFile(), "favorite cover was not cached for reuse");
+            java.util.List<String> requests = bridge.get("preview_calls").asList().stream().map(PyObject::toString)
+                    .collect(java.util.stream.Collectors.toList());
+            verify(requests.contains("72") && !requests.contains("71") && !requests.contains("88"),
+                    "favorite fetched an existing or off-screen cover");
+            screenshot(activity, "qa-favorite-covers.png");
+
+            store.previews(false);
+            typeFilter(activity, "筛选标题、标签或 JM ID", "JM 88");
+            waitForIdleSync();
+            verify(locate(activity, exact("收藏 88")) != null && bitmapForCover(activity, R.id.favorite_cover, "88") == null,
+                    "uncached favorite without previews must retain its placeholder");
+            store.previews(true);
+            ReaderStore.Book missing = new ReaderStore.Book("89", "续读没有封面", java.util.Collections.emptyList());
+            store.remember(new ReaderStore.Progress(missing, 0, 1, 0));
+            click(activity, view -> view.getId() == R.id.nav_discover, false);
+            await(() -> locate(activity, exact("继续阅读 · 续读没有封面")) != null, "resume remains available without its cover");
+            waitForIdleSync();
+            verify(bitmapForCover(activity, R.id.resume_cover, "89") == null
+                    && bridge.get("preview_calls").asList().stream().noneMatch(value -> value.toString().equals("89")),
+                    "missing resume thumbnail automatically used the network");
+        } finally {
+            runOnMainSync(activity::finish);
+        }
+    }
+
+    private Bitmap bitmapForCover(MainActivity activity, int viewId, String bookId) {
+        View view = locate(activity, candidate -> candidate.getId() == viewId && bookId.equals(candidate.getTag()));
+        if (view instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable drawable) return drawable.getBitmap();
+        return null;
+    }
+
+    private static void writeCoverFixture(File file, int height, int coverColor) throws Exception {
+        File parent = file.getParentFile();
+        if (!parent.isDirectory() && !parent.mkdirs()) throw new java.io.IOException("Test cache folder missing");
+        Bitmap bitmap = Bitmap.createBitmap(200, height, Bitmap.Config.ARGB_8888);
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            Canvas canvas = new Canvas(bitmap);
+            canvas.drawColor(0xffc4384d);
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setColor(coverColor);
+            canvas.drawRect(0, 0, bitmap.getWidth(), Math.min(height, 300), paint);
+            verify(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "test PNG encode");
+        } finally {
+            bitmap.recycle();
         }
     }
 

@@ -3,4 +3,6 @@
     <item type="id" name="nav_discover" />
     <item type="id" name="nav_library" />
     <item type="id" name="nav_settings" />
+    <item type="id" name="resume_cover" />
+    <item type="id" name="favorite_cover" />
 </resources>
