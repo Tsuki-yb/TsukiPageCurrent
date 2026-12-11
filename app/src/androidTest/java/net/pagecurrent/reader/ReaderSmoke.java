@@ -691,6 +691,7 @@ public final class ReaderSmoke extends Instrumentation {
         AtomicReference<Bitmap> result = new AtomicReference<>();
         runOnMainSync(() -> {
             PageStrip list = strip(activity);
+            if (list == null) return;
             View tile = list.getLayoutManager().findViewByPosition(position);
             if (tile != null) {
                 View art = find(tile, view -> view instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable);

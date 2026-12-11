@@ -49,7 +49,7 @@ $env:PAGECURRENT_BUILD_PYTHON = 'C:\path\to\python.exe'
 
 隔离模拟器验收：构建并安装 `:app:assembleDebugAndroidTest` 后，运行 `adb shell am instrument -w net.pagecurrent.reader.test/net.pagecurrent.reader.ReaderSmoke`。测试使用合成数据，会清除测试设备上的月流缓存和书架记录，请勿对日常使用的设备运行。
 
-缺章、坏缓存和续读回归使用 `-e scenario adversarial`。运行成功后强行停止应用，再用 `-e scenario reopened` 验证离线书架与续读位置。详细结果见 [1.2.0 验收记录](QA.md)。
+缺章、坏缓存和续读回归使用 `-e scenario adversarial`。运行成功后强行停止应用，再用 `-e scenario reopened` 验证离线书架与续读位置。详细结果见 [验收记录](QA.md)。
 
 使用 `-e scenario pressure` 验证低存储、续传和清理隔离，使用 `-e scenario switches` 验证请求乱序、断网翻页和跨作品 PDF 导出。
 
