@@ -41,7 +41,9 @@ final class ReaderStore {
         }
     }
 
-    record Progress(Book book, int page, int total, int offset) {}
+    record Progress(Book book, int page, int total, int offset, String chapterId, int chapterPage, float fraction) {
+        Progress(Book book, int page, int total, int offset) { this(book, page, total, offset, "", -1, -1f); }
+    }
     private final SharedPreferences prefs;
 
     ReaderStore(Context context) { prefs = context.getSharedPreferences("pagecurrent", Context.MODE_PRIVATE); }
@@ -110,7 +112,8 @@ final class ReaderStore {
             try {
                 JSONObject item = array.getJSONObject(index);
                 items.add(new Progress(Book.read(item), item.optInt("page"), item.optInt("total"),
-                        item.optInt("offset")));
+                        item.optInt("offset"), item.optString("chapterId"), item.optInt("chapterPage", -1),
+                        (float) item.optDouble("fraction", -1)));
             } catch (JSONException ignored) {}
         }
         return items;
@@ -138,7 +141,8 @@ final class ReaderStore {
         try {
             for (Progress item : items.subList(0, Math.min(150, items.size()))) {
                 array.put(item.book().json().put("page", item.page()).put("total", item.total())
-                        .put("offset", item.offset()));
+                        .put("offset", item.offset()).put("chapterId", item.chapterId())
+                        .put("chapterPage", item.chapterPage()).put("fraction", item.fraction()));
             }
             write("reading", array);
         } catch (JSONException ignored) {}
@@ -156,6 +160,34 @@ final class ReaderStore {
     boolean favorite(String id) {
         for (Book item : favorites()) if (item.id().equals(id)) return true;
         return false;
+    }
+
+    enum OfflineStatus { QUEUED, PAUSED, READY, FAILED }
+    record Offline(Book book, OfflineStatus status) {}
+
+    List<Offline> offline() {
+        List<Offline> result = new ArrayList<>();
+        JSONArray items = array("offline");
+        for (int index = 0; index < items.length(); index++) {
+            try {
+                JSONObject item = items.getJSONObject(index);
+                result.add(new Offline(Book.read(item), OfflineStatus.valueOf(item.getString("status"))));
+            } catch (JSONException | IllegalArgumentException ignored) {}
+        }
+        return result;
+    }
+
+    void offline(Book book, OfflineStatus status) {
+        List<Offline> items = offline();
+        int position = 0;
+        while (position < items.size() && !items.get(position).book().id().equals(book.id())) position++;
+        if (position < items.size()) items.remove(position);
+        if (status != null) items.add(position, new Offline(book, status));
+        JSONArray data = new JSONArray();
+        try {
+            for (Offline item : items) data.put(item.book().json().put("status", item.status().name()));
+            write("offline", data);
+        } catch (JSONException ignored) {}
     }
 
     void toggle(Book book) {

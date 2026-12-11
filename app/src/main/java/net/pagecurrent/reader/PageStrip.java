@@ -56,6 +56,9 @@ final class PageStrip extends RecyclerView {
     private boolean scrolledForward;
     private View footer;
     private int knownWidth;
+    private int anchorPosition = NO_POSITION;
+    private float anchorFraction;
+    private boolean dragged;
 
     PageStrip(Context context, ReaderRepository repo, Executor decoder, Source source, boolean browse,
               boolean showImages, int columns, int ahead, IntConsumer click, Runnable windowChanged) {
@@ -104,6 +107,9 @@ final class PageStrip extends RecyclerView {
         };
         setAdapter(tiles);
         addOnScrollListener(new OnScrollListener() {
+            @Override public void onScrollStateChanged(@NonNull RecyclerView list, int state) {
+                if (state == SCROLL_STATE_DRAGGING) { anchorPosition = NO_POSITION; dragged = true; }
+            }
             @Override public void onScrolled(@NonNull RecyclerView list, int dx, int dy) {
                 if (dy > 0 && getScrollState() != SCROLL_STATE_IDLE) scrolledForward = true;
                 scheduleWindow();
@@ -134,7 +140,28 @@ final class PageStrip extends RecyclerView {
         return changed;
     }
     int offset() { View view = layout.findViewByPosition(first()); return view == null ? 0 : view.getTop(); }
-    void jump(int position, int offset) { layout.scrollToPositionWithOffset(position, offset); scheduleWindow(); }
+    float pageFraction() {
+        View view = layout.findViewByPosition(first());
+        if (!ratios.containsKey(first()) || view == null || view.getHeight() == 0) return -1;
+        return Math.max(0f, Math.min(.999f, (float) -view.getTop() / view.getHeight()));
+    }
+
+    boolean restoringAnchor() { return anchorPosition != NO_POSITION; }
+    boolean consumeDrag() { boolean value = dragged; dragged = false; return value; }
+
+    void jump(int position, int offset) {
+        anchorPosition = NO_POSITION;
+        layout.scrollToPositionWithOffset(position, offset);
+        scheduleWindow();
+    }
+
+    void jumpFraction(int position, float fraction) {
+        jump(position, 0);
+        if (fraction > 0f) {
+            anchorPosition = position;
+            anchorFraction = Math.min(fraction, .999f);
+        }
+    }
 
     void appended(int from, int count) {
         if (count > 0) tiles.notifyItemRangeInserted(from, count);
@@ -154,6 +181,12 @@ final class PageStrip extends RecyclerView {
 
     private void synchronizeWindow() {
         if (disposed) return;
+        Float aspect = ratios.get(anchorPosition);
+        if (aspect != null && getWidth() > 0) {
+            layout.scrollToPositionWithOffset(anchorPosition, -Math.round(getWidth() * aspect * anchorFraction));
+            anchorPosition = NO_POSITION;
+            return;
+        }
         int first = first();
         int last = last();
         if (showImages && first >= 0 && last >= first) {
@@ -319,6 +352,7 @@ final class PageStrip extends RecyclerView {
             if (!browse) {
                 art.aspect = (float) bitmap.getHeight() / bitmap.getWidth();
                 ratios.put(position, art.aspect);
+                if (position == anchorPosition) scheduleWindow();
             }
             if (!(art.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable)
                     || drawable.getBitmap() != bitmap) {

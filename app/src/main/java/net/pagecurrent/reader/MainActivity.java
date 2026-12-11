@@ -78,12 +78,14 @@ public final class MainActivity extends Activity {
     private final List<ReaderStore.Book> results = new ArrayList<>();
     private final Set<String> resultIds = new HashSet<>();
     private final List<ReaderRepository.Ticket> preload = new ArrayList<>();
-    private final List<ReaderRepository.Ticket> offlinePages = new ArrayList<>();
+    private final Map<String, ReaderRepository.Ticket> offlinePages = new HashMap<>();
     private final List<ReaderRepository.Ticket> relatedImages = new ArrayList<>();
     private final Map<String, String> libraryFilters = new HashMap<>();
+    private final Map<String, TextView> offlineLabels = new HashMap<>();
     private ReaderStore store;
     private ReaderRepository repo;
     private PdfExport pdf;
+    private OfflineDownloads offline;
     private FrameLayout frame;
     private LinearLayout root;
     private PageStrip strip;
@@ -116,10 +118,12 @@ public final class MainActivity extends Activity {
     private ReaderRepository.Album incoming;
     private final Map<Integer, ReaderRepository.ChapterPages> received = new HashMap<>();
     private final Set<Integer> missing = new HashSet<>();
+    private final Set<Integer> retrying = new HashSet<>();
+    private final Set<String> queuedPages = new HashSet<>();
     private int chapterCursor;
     private int chaptersReady;
-    private int resumePage;
-    private int resumeOffset;
+    private ReaderStore.Progress resumeAt;
+    private ReaderStore.Book metadataOrigin;
     private TextView openingStatus;
     private TextView paging;
     private TextView discoverNote;
@@ -133,6 +137,7 @@ public final class MainActivity extends Activity {
     private LinearLayout readerControls;
     private int loadedPages;
     private int failedPages;
+    private int preloadNext;
     private boolean readerChrome = true;
     private boolean preloadWhole;
     private String cacheFilter = "";
@@ -144,6 +149,7 @@ public final class MainActivity extends Activity {
         order = index(ORDERS, query.order());
         period = index(PERIODS, query.period());
         repo = new ReaderRepository(this, store.workers(), store.autoWorkers(), store.cacheDays());
+        offline = new OfflineDownloads(repo, store, cacheWork, this::offlineChanged);
         pdf = new PdfExport(this, repo, exports, this::exportChanged);
         if (state != null) pdf.restore(state);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -166,7 +172,16 @@ public final class MainActivity extends Activity {
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         setContentView(frame);
-        if (store.accepted() && store.noticeAccepted()) { discover(); loadSearch(true); } else welcome();
+        if (!store.accepted() || !store.noticeAccepted()) { welcome(); return; }
+        if (state != null && state.containsKey("reader.book")) {
+            try {
+                returnScreen = state.getString("reader.return", "discover");
+                openBook(ReaderStore.Book.read(new org.json.JSONObject(state.getString("reader.book"))));
+                return;
+            } catch (org.json.JSONException ignored) {}
+        }
+        discover();
+        loadSearch(true);
     }
 
     private void welcome() {
@@ -182,7 +197,7 @@ public final class MainActivity extends Activity {
         gap(column, 16);
         addCard(column, getString(R.string.license_title), getString(R.string.license_notice), this::showLicense);
         column.addView(button(getString(R.string.welcome_accept), true, () -> {
-            store.acceptNotice(); discover(); loadSearch(true);
+            store.acceptNotice(); offline.active(true); discover(); loadSearch(true);
         }));
         gap(column, 8);
         column.addView(button("退出", false, this::finish));
@@ -261,6 +276,15 @@ public final class MainActivity extends Activity {
         filters.addView(modeChip, weight()); space(filters, 6); filters.addView(orderChip, weight());
         space(filters, 6); filters.addView(periodChip, weight());
         header.addView(filters);
+        List<ReaderStore.Progress> recent = store.reading();
+        if (query.text().isEmpty() && !recent.isEmpty()) {
+            ReaderStore.Progress last = recent.get(0);
+            TextView resume = button("继续阅读 · " + last.book().title(), false, () -> openBook(last.book()));
+            resume.setSingleLine(true);
+            resume.setEllipsize(TextUtils.TruncateAt.END);
+            gap(header, 6);
+            header.addView(resume);
+        }
         gap(header, 10);
         LinearLayout summary = row();
         summary.addView(label(query.text().isEmpty() ? "推荐" : "搜索结果", 18, INK, true), weight());
@@ -304,6 +328,7 @@ public final class MainActivity extends Activity {
 
     private void submit(EditText input) {
         String term = draft.trim();
+        if (term.matches("(?i)JM\\s*[0-9]+")) mode = index(MODES, "id");
         if (!term.isEmpty() && MODES[mode].equals("id") && !term.matches("(?i)(?:JM\\s*)?[0-9]+")) {
             input.setError("请输入数字编号，例如 JM 12345");
             return;
@@ -422,11 +447,11 @@ public final class MainActivity extends Activity {
         eyebrow(column, "LIBRARY  /  02");
         column.addView(label("我的书架", 30, INK, true));
         gap(column, 6);
-        column.addView(label("收藏、续读与搜索足迹，仅保存在本机。", 13, MUTED, false));
+        column.addView(label("收藏、续读、离线下载与搜索记录", 13, MUTED, false));
         gap(column, 16);
         LinearLayout tabs = row();
-        String[] keys = {"favorites", "reading", "queries"};
-        String[] labels = {"收藏", "观看历史", "搜索历史"};
+        String[] keys = {"favorites", "reading", "queries", "offline"};
+        String[] labels = {"收藏", "观看历史", "搜索历史", "离线"};
         for (int position = 0; position < keys.length; position++) {
             String key = keys[position];
             if (position != 0) space(tabs, 8);
@@ -463,6 +488,7 @@ public final class MainActivity extends Activity {
 
     private void renderLibrary(LinearLayout column, String query) {
         column.removeAllViews();
+        offlineLabels.clear();
         LocalFilter filter = new LocalFilter(query);
         int count = 0;
         if (libraryTab.equals("favorites")) {
@@ -496,6 +522,20 @@ public final class MainActivity extends Activity {
             if (!entries.isEmpty() && query.trim().isEmpty()) column.addView(button("清空观看历史", false,
                     () -> confirm("清空观看历史？", "此操作也会移除此设备上的续读位置。",
                             () -> { store.clear("reading"); renderLibrary(column, query); })));
+        } else if (libraryTab.equals("offline")) {
+            List<ReaderStore.Offline> items = store.offline();
+            if (items.isEmpty()) addCard(column, "暂无离线作品", "打开作品后，点按阅读工具栏的“离线”保存全册。", null);
+            for (ReaderStore.Offline item : items) {
+                ReaderStore.Book book = item.book();
+                if (!matchesBook(filter, book)) continue;
+                count++;
+                addCard(column, book.title(), "JM " + book.id(), () -> openBook(book));
+                TextView action = button("离线状态", false, () -> offlineActions(book));
+                offlineLabels.put(book.id(), action);
+                column.addView(action);
+                gap(column, 10);
+            }
+            offlineChanged();
         } else {
             List<ReaderStore.Query> queries = store.searches();
             if (queries.isEmpty()) addCard(column, "还没有搜索记录", "发起搜索后，可以从这里一键重搜。", null);
@@ -516,6 +556,55 @@ public final class MainActivity extends Activity {
                             () -> { store.clear("queries"); renderLibrary(column, query); })));
         }
         if (count == 0 && !query.trim().isEmpty()) addCard(column, "没有匹配记录", "换个关键词，或清空筛选框。", null);
+    }
+
+    private void offlineChanged() {
+        if (!screen.equals("library") || !libraryTab.equals("offline")) return;
+        for (ReaderStore.Offline item : store.offline()) {
+            String id = item.book().id();
+            TextView label = offlineLabels.get(id);
+            if (label == null) continue;
+            String progress = offline.runningDetail(id);
+            switch (item.status()) {
+                case QUEUED -> label.setText(progress.isEmpty() ? "等待下载 · 点此管理" : progress);
+                case PAUSED -> label.setText("已暂停 · 点此继续");
+                case FAILED -> label.setText("下载未完成 · 点此重试");
+                case READY -> {
+                    label.setText("正在校验离线文件…");
+                    cacheWork.execute(() -> {
+                        ReaderRepository.OfflineState state = repo.inspectOffline(id);
+                        ui.post(() -> {
+                            if (!screen.equals("library") || offlineLabels.get(id) != label) return;
+                            ReaderStore.Offline current = offline.entry(id);
+                            if (current == null || current.status() != ReaderStore.OfflineStatus.READY) return;
+                            label.setText(state.complete() ? "可离线阅读 · " + state.total() + " 页"
+                                    : "离线文件不完整 · 点此修复");
+                        });
+                    });
+                }
+            }
+        }
+    }
+
+    private void offlineActions(ReaderStore.Book book) {
+        ReaderStore.Offline entry = offline.entry(book.id());
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("离线下载 · " + book.title())
+                .setNegativeButton("关闭", null);
+        if (entry == null) {
+            dialog.setMessage("保存目录和正文，可断网阅读。应用回到前台后会继续未完成的任务。")
+                    .setPositiveButton("下载离线版", (ignored, which) -> offline.set(book, ReaderStore.OfflineStatus.QUEUED));
+        } else {
+            boolean queued = entry.status() == ReaderStore.OfflineStatus.QUEUED;
+            String action = queued ? "暂停" : entry.status() == ReaderStore.OfflineStatus.READY ? "校验并补齐" : "继续下载";
+            dialog.setMessage("离线作品会保留，正文或目录可在缓存管理中清理。")
+                    .setPositiveButton(action, (ignored, which) -> offline.set(book,
+                            queued ? ReaderStore.OfflineStatus.PAUSED : ReaderStore.OfflineStatus.QUEUED))
+                    .setNeutralButton("移出离线书架", (ignored, which) -> {
+                        offline.set(book, null);
+                        if (screen.equals("library")) library();
+                    });
+        }
+        dialog.show();
     }
 
     private void settings() {
@@ -592,7 +681,10 @@ public final class MainActivity extends Activity {
 
     private void returnToDiscover() {
         if (personalDirty && query.order().equals(ReaderStore.Query.PERSONAL)) startQuery(query);
-        else discover();
+        else {
+            discover();
+            if (results.isEmpty() && !searching && !searchFailed && next != 0) loadSearch(true);
+        }
     }
 
     private void showLicense() {
@@ -679,12 +771,14 @@ public final class MainActivity extends Activity {
         if (pdf.busy()) { toast("请等 PDF 导出完成后再清理"); return; }
         if (cacheChanging) return;
         cacheChanging = true;
+        offline.beforeClear(id, kind);
         cacheWork.execute(() -> {
             repo.cache.clear(id, kind);
             if (id == null && kind == null) repo.resultCache.clear();
             repo.bitmaps.clear();
             ui.post(() -> {
                 cacheChanging = false;
+                offline.release();
                 if (!isDestroyed() && screen.equals("cache")) cacheManager();
             });
         });
@@ -695,25 +789,25 @@ public final class MainActivity extends Activity {
     }
 
     private void openBook(ReaderStore.Book book, boolean refresh) {
-        if (!screen.equals("reader")) returnScreen = screen;
+        if (!screen.isEmpty() && !screen.equals("reader")) returnScreen = screen;
         if (albumJob != null) albumJob.cancel();
         cancelRelated();
         preload.forEach(ReaderRepository.Ticket::cancel);
         preload.clear();
-        offlinePages.forEach(ReaderRepository.Ticket::cancel);
+        offlinePages.values().forEach(ReaderRepository.Ticket::cancel);
         offlinePages.clear();
+        queuedPages.clear();
+        preloadNext = 0;
         album = null;
         hideKeyboard(root);
         repo.noteBook(book);
         preloadWhole = store.readerAhead() < 0;
         loadedPages = 0; failedPages = 0;
         opening = book;
-        received.clear(); missing.clear();
+        received.clear(); missing.clear(); retrying.clear();
         chapterCursor = 0; chaptersReady = 0;
         plan = null; incoming = null;
-        ReaderStore.Progress progress = store.progress(book.id());
-        resumePage = progress == null ? -1 : progress.page();
-        resumeOffset = progress == null ? 0 : progress.offset();
+        resumeAt = store.progress(book.id());
         reset("reader");
         LinearLayout column = panelScroll();
         column.addView(button("‹  返回", false, this::exitReader));
@@ -729,7 +823,8 @@ public final class MainActivity extends Activity {
             plan = value;
             incoming = new ReaderRepository.Album(value.book(), value.author(), new ArrayList<>(), new ArrayList<>());
             openingStatus.setText("正在打开首章，后续章节将继续加载…");
-            for (int index = 0; index < plan.parts().size(); index++) loadChapter(index);
+            int saved = resumeAt == null ? -1 : plan.parts().indexOf(resumeAt.chapterId());
+            for (int index = 0; index < plan.parts().size(); index++) loadChapter(index, index == 0 || index == saved ? 3 : 12);
         });
     }
 
@@ -739,65 +834,103 @@ public final class MainActivity extends Activity {
         openingStatus.setOnClickListener(view -> openBook(book, true));
     }
 
-    private void loadChapter(int index) {
+    private void loadChapter(int index, int priority) {
         ReaderRepository.Plan source = plan;
-        preload.add(repo.chapter(source.book().id(), source.parts().get(index), index == chapterCursor ? 3 : 12,
+        preload.add(repo.chapter(source.book().id(), source.parts().get(index), priority,
                 (chapter, error) -> {
                     if (plan != source) return;
+                    retrying.remove(index);
+                    boolean insert = false;
                     if (error != null || chapter.pages().isEmpty()) missing.add(index);
-                    else { chaptersReady++; received.put(index, chapter); }
-                    appendChapters();
+                    else {
+                        insert = missing.remove(index) && index < chapterCursor;
+                        chaptersReady++;
+                        received.put(index, chapter);
+                    }
+                    appendChapters(insert);
                     if (album != null) updatePreload();
-                    else if (!missing.isEmpty() || chapterCursor == plan.parts().size()) retryBook(source.book());
+                    else if (chapterCursor == plan.parts().size() && retrying.isEmpty()) retryBook(source.book());
                 }));
     }
 
     private void retryChapters() {
         if (plan == null || missing.isEmpty()) return;
-        Set<Integer> retry = new HashSet<>(missing);
-        missing.clear();
-        retry.forEach(this::loadChapter);
+        for (int index : missing) retryChapter(index);
         if (album != null) updatePreload();
         else openingStatus.setText("正在重试章节…");
     }
 
-    private void appendChapters() {
+    private void retryChapter(int index) {
+        if (retrying.add(index)) loadChapter(index, 3);
+    }
+
+    private void appendChapters(boolean insert) {
         ReaderRepository.Album value = incoming;
         int before = value.pages().size();
-        ReaderRepository.ChapterPages chunk;
-        while ((chunk = received.remove(chapterCursor)) != null) {
-            chapterCursor++;
-            if (chunk.pages().isEmpty()) continue;
-            value.chapters().add(new ReaderRepository.Chapter(chunk.title(), value.pages().size()));
-            for (ReaderRepository.Page page : chunk.pages()) {
-                if (value.pages().isEmpty()) {
-                    ReaderRepository.Media media = page.media();
-                    page = new ReaderRepository.Page(new ReaderRepository.Media("a-" + media.albumId(), media.albumId(),
-                            media.url(), media.scramble()), page.chapter(), page.inChapter());
-                }
-                value.pages().add(page);
-            }
+        ReaderStore.Progress anchor = null;
+        if (insert) {
+            anchor = currentProgress();
+            if (anchor == null && album != null) anchor = store.progress(album.book().id());
+            value.pages().clear();
+            value.chapters().clear();
+            chapterCursor = 0;
+        }
+        while (chapterCursor < plan.parts().size()) {
+            ReaderRepository.ChapterPages chunk = received.get(chapterCursor);
+            if (chunk == null && !missing.contains(chapterCursor)) break;
+            int index = chapterCursor++;
+            if (chunk == null) continue;
+            value.chapters().add(new ReaderRepository.Chapter(index, chunk.title(), value.pages().size()));
+            for (ReaderRepository.Page page : chunk.pages()) value.pages().add(ReaderRepository.readerPage(index, page));
         }
         int total = value.pages().size();
         if (total == 0) return;
         if (album == null) showReader(value);
+        else if (insert) strip.replaced();
         else if (total > before) strip.appended(before, total - before);
         if (chapterCursor == plan.parts().size()) strip.setFooter(relatedFooter);
-        if (resumePage >= 0 && (resumePage < total || chapterCursor == plan.parts().size())) {
-            strip.jump(Math.min(resumePage, total - 1), Math.min(0, resumeOffset));
-            resumePage = -1;
-        }
+        if (resumeAt != null && restoreProgress(resumeAt)) resumeAt = null;
+        else if (anchor != null) restoreProgress(anchor);
         if (store.progress(value.book().id()) == null) store.remember(new ReaderStore.Progress(value.book(), 0, total, 0));
-        if (preloadWhole) queueOfflinePages(before, total);
+        if (insert) preloadNext = 0;
+        queueOfflinePages();
     }
 
-    private void queueOfflinePages(int from, int total) {
+    private boolean restoreProgress(ReaderStore.Progress progress) {
+        int position = -1;
+        if (progress.chapterId().isEmpty()) {
+            if (progress.page() < album.pages().size() || (missing.isEmpty() && chapterCursor == plan.parts().size())) {
+                position = Math.max(0, Math.min(progress.page(), album.pages().size() - 1));
+            }
+        } else {
+            int index = plan.parts().indexOf(progress.chapterId());
+            for (ReaderRepository.Chapter chapter : album.chapters()) {
+                if (chapter.index() != index) continue;
+                int pages = received.get(index).pages().size();
+                position = chapter.start() + Math.max(0, Math.min(progress.chapterPage(), pages - 1));
+                break;
+            }
+            if (index < 0 && chapterCursor == plan.parts().size() && missing.isEmpty()) {
+                position = Math.max(0, Math.min(progress.page(), album.pages().size() - 1));
+            }
+        }
+        if (position < 0) return false;
+        if (progress.fraction() >= 0) strip.jumpFraction(position, progress.fraction());
+        else strip.jump(position, Math.min(0, progress.offset()));
+        return true;
+    }
+
+    private void queueOfflinePages() {
         ReaderRepository.Album value = album;
-        for (int index = from; index < total; index++) {
-            offlinePages.add(repo.image(value.pages().get(index).media(), 22, (file, error) -> {
+        while (preloadWhole && offlinePages.size() < 4 && preloadNext < value.pages().size()) {
+            ReaderRepository.Media media = value.pages().get(preloadNext++).media();
+            if (!queuedPages.add(media.key())) continue;
+            offlinePages.put(media.key(), repo.image(media, 22, (file, error) -> {
                 if (album != value) return;
+                offlinePages.remove(media.key());
                 if (error == null) loadedPages++; else failedPages++;
                 updatePreload();
+                queueOfflinePages();
             }));
         }
     }
@@ -811,7 +944,7 @@ public final class MainActivity extends Activity {
         readerBar.setBackgroundColor(PANEL);
         TextView back = button("‹", false, this::exitReader);
         back.setContentDescription("返回");
-        readerBar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(45)));
+        readerBar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         space(readerBar, 9);
         TextView title = label(album.book().title(), 15, INK, true);
         title.setMaxLines(2);
@@ -827,7 +960,11 @@ public final class MainActivity extends Activity {
             favorite.setText(added ? "★" : "☆");
             toast(added ? "已收藏" : "已移出收藏");
         });
-        readerBar.addView(favorite, new LinearLayout.LayoutParams(dp(44), dp(45)));
+        readerBar.addView(favorite, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView offlineButton = button("离线", false, () -> offlineActions(value.book()));
+        offlineButton.setContentDescription("离线下载与管理");
+        space(readerBar, 4);
+        readerBar.addView(offlineButton, new LinearLayout.LayoutParams(dp(64), dp(48)));
         root.addView(readerBar);
         String metadata = metadataLine(value.book());
         String chaptersInfo = plan.parts().size() + " 章  ·  JM " + value.book().id();
@@ -870,18 +1007,25 @@ public final class MainActivity extends Activity {
 
     private void readerWindow() {
         if (album == null || strip == null || strip.first() < 0 || !screen.equals("reader")) return;
+        if (strip.consumeDrag()) resumeAt = null;
         readingPosition.setText(Math.min(strip.first() + 1, album.pages().size()) + " / " + album.pages().size());
         ui.removeCallbacks(saveProgress);
         ui.postDelayed(saveProgress, 350);
     }
 
     private final Runnable saveProgress = () -> {
-        if (album != null && strip != null && strip.first() >= 0 && resumePage < 0 && screen.equals("reader")) {
-            int page = Math.min(strip.first(), album.pages().size() - 1);
-            store.remember(new ReaderStore.Progress(album.book(), page, album.pages().size(),
-                    page == strip.first() ? strip.offset() : 0));
-        }
+        if (resumeAt != null) return;
+        ReaderStore.Progress progress = currentProgress();
+        if (progress != null) store.remember(progress);
     };
+
+    private ReaderStore.Progress currentProgress() {
+        if (album == null || strip == null || strip.first() < 0 || strip.restoringAnchor() || !screen.equals("reader")) return null;
+        int page = Math.min(strip.first(), album.pages().size() - 1);
+        ReaderRepository.Page value = album.pages().get(page);
+        return new ReaderStore.Progress(album.book(), page, album.pages().size(), page == strip.first() ? strip.offset() : 0,
+                value.chapterId(), value.inChapter(), page == strip.first() ? strip.pageFraction() : .999f);
+    }
 
     private void prepareRelated() {
         relatedFooter = insetColumn(18, 20, 20);
@@ -972,7 +1116,8 @@ public final class MainActivity extends Activity {
 
     private void updatePreload() {
         int total = album.pages().size();
-        if (!missing.isEmpty()) preloadStatus.setText(missing.size() + " 章加载失败 · 点此重试");
+        if (!retrying.isEmpty()) preloadStatus.setText("正在重试 " + retrying.size() + " 章…");
+        else if (!missing.isEmpty()) preloadStatus.setText(missing.size() + " 章加载失败 · 可继续阅读，点此重试");
         else if (chapterCursor < plan.parts().size()) preloadStatus.setText("章节加载中 · " + chaptersReady + " / " + plan.parts().size());
         else if (!preloadWhole) preloadStatus.setText("目录已就绪 · 点此缓存全册");
         else if (total > 0 && loadedPages == total) preloadStatus.setText("全册已缓存 · 点击漫画可隐藏工具栏");
@@ -986,12 +1131,14 @@ public final class MainActivity extends Activity {
         if (!preloadWhole || (failedPages > 0 && loadedPages + failedPages == album.pages().size())) {
             preloadWhole = true;
             offlinePages.clear();
+            queuedPages.clear();
+            preloadNext = 0;
             loadedPages = 0; failedPages = 0;
-            queueOfflinePages(0, album.pages().size());
+            queueOfflinePages();
             updatePreload();
         } else if (loadedPages < album.pages().size()) {
             confirm("停止全册预加载？", "已缓存的内容会保留，仍可继续阅读。", () -> {
-                offlinePages.forEach(ReaderRepository.Ticket::cancel);
+                offlinePages.values().forEach(ReaderRepository.Ticket::cancel);
                 offlinePages.clear();
                 preloadWhole = false;
                 updatePreload();
@@ -1015,16 +1162,32 @@ public final class MainActivity extends Activity {
                     try {
                         int number = Integer.parseInt(page.getText().toString());
                         if (number < 1 || number > album.pages().size()) { toast("页码超出范围"); return; }
+                        resumeAt = null;
                         strip.jump(number - 1, 0);
                     } catch (NumberFormatException error) { toast("请输入有效页码"); }
                 }).show();
     }
 
     private void chapters() {
-        String[] titles = album.chapters().stream().map(chapter -> chapter.title() + "  ·  第 " + (chapter.start() + 1) + " 页")
-                .toArray(String[]::new);
+        ReaderRepository.Chapter[] available = new ReaderRepository.Chapter[plan.parts().size()];
+        for (ReaderRepository.Chapter chapter : album.chapters()) available[chapter.index()] = chapter;
+        String[] titles = new String[available.length];
+        for (int index = 0; index < titles.length; index++) {
+            ReaderRepository.Chapter chapter = available[index];
+            titles[index] = chapter == null ? "第 " + (index + 1) + " 章 · "
+                    + (missing.contains(index) && !retrying.contains(index) ? "加载失败，点此重试" : "加载中…")
+                    : chapter.title() + "  ·  第 " + (chapter.start() + 1) + " 页";
+        }
         new AlertDialog.Builder(this).setTitle("全册目录").setItems(titles,
-                (dialog, which) -> strip.jump(album.chapters().get(which).start(), 0)).setNegativeButton("关闭", null).show();
+                (dialog, which) -> {
+                    for (ReaderRepository.Chapter chapter : album.chapters()) {
+                        if (chapter.index() != which) continue;
+                        resumeAt = null;
+                        strip.jump(chapter.start(), 0);
+                        return;
+                    }
+                    if (missing.contains(which)) { retryChapter(which); updatePreload(); }
+                }).setNegativeButton("关闭", null).show();
     }
 
     private void bookInfo() {
@@ -1033,7 +1196,26 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(book.title()).setMessage("JM " + book.id() + "  ·  " + album.pages().size()
                 + " 页\n作者：" + (album.author().isEmpty() ? "未知" : album.author())
                 + "\n标签：" + (tags.isEmpty() ? "无" : TextUtils.join("、", tags)))
+                .setNeutralButton("按作者或标签搜索", (dialog, which) -> metadataSearch(book))
                 .setNegativeButton("关闭", null).show();
+    }
+
+    private void metadataSearch(ReaderStore.Book book) {
+        List<String> terms = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (String author : book.author().split("、")) {
+            if (author.isEmpty()) continue;
+            terms.add(author);
+            labels.add("作者 · " + author);
+        }
+        int authors = terms.size();
+        for (String tag : book.tags()) { terms.add(tag); labels.add("标签 · " + tag); }
+        if (terms.isEmpty()) { toast("暂无可搜索的作者或标签"); return; }
+        new AlertDialog.Builder(this).setTitle("按作品信息搜索").setItems(labels.toArray(new String[0]), (dialog, which) -> {
+            exitReader();
+            metadataOrigin = book;
+            startQuery(new ReaderStore.Query(terms.get(which), which < authors ? "author" : "tag", "tf", "a"));
+        }).setNegativeButton("取消", null).show();
     }
 
     private void exitReader() {
@@ -1042,12 +1224,12 @@ public final class MainActivity extends Activity {
         cancelRelated();
         preload.forEach(ReaderRepository.Ticket::cancel);
         preload.clear();
-        offlinePages.forEach(ReaderRepository.Ticket::cancel);
+        offlinePages.values().forEach(ReaderRepository.Ticket::cancel);
         offlinePages.clear();
         album = null;
         plan = null;
         incoming = null;
-        received.clear(); missing.clear();
+        received.clear(); missing.clear(); retrying.clear();
         opening = null;
         if (returnScreen.equals("library")) library();
         else if (returnScreen.equals("cache")) cacheManager();
@@ -1085,19 +1267,52 @@ public final class MainActivity extends Activity {
         if (request == SAVE_PDF) pdf.endPicker(result == RESULT_OK && data != null ? data.getData() : null);
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); pdf.save(state); }
-    @Override protected void onResume() { super.onResume(); repo.pauseBackground(false); sweepCache(false); }
-    @Override protected void onPause() { saveProgress.run(); repo.pauseBackground(true); super.onPause(); }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        pdf.save(state);
+        if (screen.equals("reader") && opening != null) {
+            saveProgress.run();
+            try {
+                state.putString("reader.book", opening.json().toString());
+                state.putString("reader.return", returnScreen);
+            } catch (org.json.JSONException ignored) {}
+        }
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        ReaderStore.Progress anchor = currentProgress();
+        super.onConfigurationChanged(config);
+        if (anchor != null) restoreProgress(anchor);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        repo.pauseBackground(false);
+        offline.active(store.accepted() && store.noticeAccepted());
+        sweepCache(false);
+    }
+
+    @Override protected void onPause() {
+        saveProgress.run();
+        repo.pauseBackground(true);
+        offline.active(false);
+        super.onPause();
+    }
 
     @Override public void onBackPressed() {
         if (screen.equals("reader")) exitReader();
         else if (screen.equals("cache")) settings();
         else if (screen.equals("library") || screen.equals("settings")) returnToDiscover();
+        else if (screen.equals("discover") && metadataOrigin != null) {
+            ReaderStore.Book origin = metadataOrigin;
+            metadataOrigin = null;
+            openBook(origin);
+        }
         else super.onBackPressed();
     }
 
     @Override protected void onDestroy() {
         if (strip != null) strip.dispose();
+        offline.close();
         pdf.close();
         repo.close();
         decoder.shutdown();

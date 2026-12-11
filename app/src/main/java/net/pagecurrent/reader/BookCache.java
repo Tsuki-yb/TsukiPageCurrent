@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 final class BookCache {
@@ -24,6 +25,7 @@ final class BookCache {
     private final File legacyImages;
     private int days;
     private long epoch;
+    private Set<String> pinned = java.util.Collections.emptySet();
 
     BookCache(File root, File legacyImages, int days) {
         this.root = root;
@@ -32,6 +34,7 @@ final class BookCache {
     }
 
     synchronized void setDays(int value) { days = value; }
+    synchronized void setPinned(Set<String> ids) { pinned = new java.util.HashSet<>(ids); }
     synchronized long epoch() { return epoch; }
 
     private File bookDir(String id) {
@@ -51,11 +54,26 @@ final class BookCache {
     private long cutoff(long now) { return days == 0 ? 0 : now - TimeUnit.DAYS.toMillis(days); }
 
     synchronized File hit(String id, Kind kind, String name) {
-        File target = file(id, kind, name);
         long now = System.currentTimeMillis();
-        if (!target.isFile() || target.length() == 0 || target.lastModified() < cutoff(now)) return null;
-        target.setLastModified(now);
+        File target = peek(id, kind, name);
+        if (target != null) target.setLastModified(now);
         return target;
+    }
+
+    private File peek(String id, Kind kind, String name) {
+        File target = file(id, kind, name);
+        if (!target.isFile() || target.length() == 0) return null;
+        return pinned.contains(id) || target.lastModified() >= cutoff(System.currentTimeMillis()) ? target : null;
+    }
+
+    synchronized JSONObject peekJson(String id, String name) {
+        File target = peek(id, Kind.CONTENTS, name);
+        return target == null ? null : read(target);
+    }
+
+    synchronized boolean hasImage(String id, String name) {
+        File target = peek(id, Kind.PAGES, name);
+        return target != null && validImage(target);
     }
 
     synchronized File image(String id, Kind kind, String name) {
@@ -177,7 +195,7 @@ final class BookCache {
             boolean kept = false;
             for (Kind kind : Kind.values()) {
                 File group = kindDir(key, kind);
-                if (selected == null || selected == kind) {
+                if ((manual || !pinned.contains(key)) && (selected == null || selected == kind)) {
                     for (File file : children(group)) if (file.isFile() && file.lastModified() < deadline) file.delete();
                 }
                 if (children(group).length == 0) group.delete(); else kept = true;

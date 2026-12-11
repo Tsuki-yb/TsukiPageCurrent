@@ -37,8 +37,8 @@ final class ReaderRepository {
         }
         static Media preview(String albumId) { return new Media("c-" + albumId, albumId, null, 0); }
     }
-    record Page(Media media, String chapter, int inChapter) {}
-    record Chapter(String title, int start) {}
+    record Page(Media media, String chapterId, int inChapter) {}
+    record Chapter(int index, String title, int start) {}
     record Plan(ReaderStore.Book book, String author, List<String> parts) {}
     record ChapterPages(String title, List<Page> pages) {}
     record Album(ReaderStore.Book book, String author, List<Page> pages, List<Chapter> chapters) {}
@@ -177,7 +177,11 @@ final class ReaderRepository {
     }
 
     Ticket albumIndex(String id, boolean refresh, BiConsumer<Plan, Exception> done) {
-        return submit(0, () -> {
+        return albumIndex(id, refresh, 0, done);
+    }
+
+    Ticket albumIndex(String id, boolean refresh, int priority, BiConsumer<Plan, Exception> done) {
+        return submit(priority, () -> {
             if (refresh) cache.clear(id, BookCache.Kind.CONTENTS);
             long revision = cache.epoch();
             JSONObject json = cache.json(id, "index.json");
@@ -210,27 +214,57 @@ final class ReaderRepository {
             JSONObject group = cache.json(albumId, name);
             if (group != null) {
                 try {
-                    ChapterPages cached = parseChapter(albumId, group);
+                    ChapterPages cached = parseChapter(albumId, id, group);
                     if (!cached.pages().isEmpty()) return cached;
                 } catch (Exception ignored) {}
             }
             group = new JSONObject(bridge().callAttr("pages_for_chapter", id).toString());
-            ChapterPages result = parseChapter(albumId, group);
+            ChapterPages result = parseChapter(albumId, id, group);
             if (!result.pages().isEmpty()) cache.saveJson(albumId, name, group, knownBooks.get(albumId), revision);
             return result;
         }, done);
     }
 
-    private static ChapterPages parseChapter(String albumId, JSONObject group) throws Exception {
+    private static ChapterPages parseChapter(String albumId, String id, JSONObject group) throws Exception {
         String name = group.getString("title");
         JSONArray items = group.getJSONArray("pages");
         List<Page> pages = new ArrayList<>();
         for (int page = 0; page < items.length(); page++) {
             JSONObject row = items.getJSONObject(page);
             pages.add(new Page(new Media(row.getString("key"), albumId, row.getString("url"),
-                    row.getInt("scramble")), name, page));
+                    row.getInt("scramble")), id, page));
         }
         return new ChapterPages(name, pages);
+    }
+
+    static Page readerPage(int chapterIndex, Page page) {
+        if (chapterIndex != 0 || page.inChapter() != 0) return page;
+        Media media = page.media();
+        return new Page(new Media("a-" + media.albumId(), media.albumId(), media.url(), media.scramble()),
+                page.chapterId(), page.inChapter());
+    }
+
+    record OfflineState(int cached, int total, boolean complete) {}
+
+    OfflineState inspectOffline(String id) {
+        int cached = 0;
+        int total = 0;
+        boolean complete = true;
+        try {
+            Plan plan = parsePlan(cache.peekJson(id, "index.json"));
+            for (int index = 0; index < plan.parts().size(); index++) {
+                String chapterId = plan.parts().get(index);
+                JSONObject manifest = cache.peekJson(id, chapterId + ".json");
+                if (manifest == null) { complete = false; continue; }
+                ChapterPages chapter = parseChapter(id, chapterId, manifest);
+                if (chapter.pages().isEmpty()) complete = false;
+                for (Page page : chapter.pages()) {
+                    total++;
+                    if (cache.hasImage(id, readerPage(index, page).media().key() + ".png")) cached++;
+                }
+            }
+        } catch (Exception invalid) { complete = false; }
+        return new OfflineState(cached, total, complete && total > 0 && cached == total);
     }
 
     Ticket image(Media media, int priority, BiConsumer<File, Exception> done) {
