@@ -1,5 +1,13 @@
 # 月流候选版验收
 
+## 1.3.3
+
+`TPC-1.3.3-rc1.apk` 的 SHA-256 为 `82258B0E40C40795451A857D12DBAC5CA82ABDF1EB92A22D873ACF4116FF911D`。Release 包沿用 1.3.2 的签名，已在隔离模拟器验证覆盖升级。
+
+- 联网层采用 JMComic 2.7.15。构建核验官方 wheel 的 SHA-256，再生成延迟加载异步依赖的兼容包。Android 同步路径使用 Requests，遵循系统 HTTP 代理。18 项 Python 测试、3 项 JVM 测试、Android Lint 和签名校验均通过。[官方发布包](https://pypi.org/project/jmcomic/2.7.15/) · [Android ProxySelector](https://developer.android.com/reference/java/net/ProxySelector)
+- 宿主通过三种真实榜单、精确 ID、目录、首图及 12 页正文下载与解码。签名包通过 Android HTTPS CONNECT 专项、完整模拟器回归、封面、快速切换、缺章恢复和断网续读。
+- 隔离模拟器的直连推荐用例超时。接入现有系统 HTTP 代理后，真实推荐、首图、精确 ID、目录、全文和 12 页 PDF 验证通过。验收结束后恢复了模拟器的代理配置。
+
 ## 1.3.2
 
 `TPC-1.3.2-rc1.apk` 的 SHA-256 为 `024329071C0C47F2325A2FAD4EB4EF46807617399B4FA765E537B544C4C1A307`。签名与 1.3.1 一致，已在隔离模拟器验证覆盖升级。
