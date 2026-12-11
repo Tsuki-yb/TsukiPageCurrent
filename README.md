@@ -1,6 +1,6 @@
 # 月流 · TPC（TsukiPageCurrent）
 
-原生 Android 漫画阅读器。以 `jm_search.py` 的搜索参数为入口，通过 Chaquopy 在手机本地运行 `JMComic 2.6.20`，无需搭建后端。只连接漫画来源，不需要提交账号密码。第三方来源可能出现成人内容；应用首次开启时提示仅供符合当地要求的成年人使用。
+原生 Android 漫画阅读器。以 `jm_search.py` 的搜索参数为入口，通过 Chaquopy 在手机本地运行 JMComic 2.7.15 的同步客户端。第三方来源可能出现成人内容。应用首次开启时提示仅供符合当地要求的成年人使用。
 
 本项目代码以 [MIT 许可](LICENSE) 发布，第三方依赖遵循各自的许可，漫画内容不在本项目授权范围内。首次启动（含从旧版升级后的首次打开）会显示许可及免责声明；也可在「设置 → 关于月流」查看完整条款。
 
@@ -12,6 +12,7 @@
 - 搜索栏为空时显示「推荐」，直接请求选中的排行，默认按点赞数排序。切换最新发布、最多浏览、图片最多不必再按「搜索」。选择今天、本周或本月会切换到对应的浏览榜。
 - 最近的推荐和关键词搜索会短期缓存；前两分钟直接复用，之后先展示上次结果再后台更新。已经滚动时不会强制换掉列表，可以点「有更新」手动刷新。搜索结果缓存与搜索历史分开管理；相似作品列表也会短期复用。
 - 搜索和推荐已加载的后续结果页也会缓存。网络暂时不可用时，可继续浏览缓存仍在的批次。
+- 联网请求遵循 Android 系统代理，使用 HTTPS 证书校验。搜索、目录和图片的请求预算独立。图床临时失败时会尝试来源提供的备用节点，界面会区分响应超时、代理错误和证书校验失败。
 - 首页排序里的「为你推荐」根据本机收藏中常见的标签匹配作品，并排除已收藏项。没有可用标签或匹配时明确显示点赞榜兜底。收藏列表不会上传，但为找相似内容会向来源发送检索用的标签。
 - 输入关键词后，可选全站、名称、标签、作者、作品、角色和 JM ID。输入形如 `JM 12345` 的编号时自动采用 JM ID 搜索。名称模式在上游全站结果中筛标题。若当前批次没有匹配，可点下方继续搜索。
 - 推荐和搜索卡片只展示各作品的第一张图。特别长的图仅展示开头，正文仍只在点开后加载。可设每行 1、2 或 3 个；默认预加载下一行作品的首图，可调整或完全关闭首图。主动向下滚动到近底部，或点「继续加载」，才请求下一批搜索结果。
@@ -48,7 +49,9 @@ $env:PAGECURRENT_BUILD_PYTHON = 'C:\path\to\python.exe'
 .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`。宿主 Python 的桥接测试：先安装 `jmcomic==2.6.20`（以及需要访问真实上游时的 `requests`），再设置 `$env:PYTHONPATH='app/src/main/python'`，运行 `python -m unittest discover -s tests`。
+调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。构建会校验官方 JMComic wheel 的 SHA-256，并在 `app/build/android-wheels/` 生成兼容包。兼容包延迟加载异步传输模块，月流使用自己的 Requests 同步传输。已有官方 wheel 时可通过 `PAGECURRENT_JMCOMIC_WHEEL` 指定本地路径。
+
+运行宿主测试前，可在隔离的 Python 环境安装生成的 `jmcomic-2.7.15+tpc.1-py3-none-any.whl`、`requests`、`pillow`、`pycryptodome` 和 `pyyaml`。设置 `$env:PYTHONPATH='app/src/main/python'` 后，运行 `python -m unittest discover -s tests`。
 
 隔离模拟器验收：构建并安装 `:app:assembleDebugAndroidTest` 后，运行 `adb shell am instrument -w net.pagecurrent.reader.test/net.pagecurrent.reader.ReaderSmoke`。测试使用合成数据，会清除测试设备上的月流缓存和书架记录，请勿对日常使用的设备运行。
 
@@ -56,5 +59,6 @@ $env:PAGECURRENT_BUILD_PYTHON = 'C:\path\to\python.exe'
 
 使用 `-e scenario pressure` 验证低存储、续传和清理隔离，使用 `-e scenario switches` 验证请求乱序、断网翻页和跨作品 PDF 导出。
 在测试设备调整字号后，使用 `-e scenario layout` 核对首页、底栏、空书架和设置布局。
+使用 `-e scenario network` 验证系统代理的 HTTPS CONNECT 路由以及超时提示。
 
-应用采用 JMComic 的单页搜索、作品与章节实体以及图片解析接口。与 Windows 脚本不同，不复用其固定目录、全量搜索迭代器或单章节下载限制。手机端选用上游支持的 `requests` 传输，避免打包 `curl-cffi`。第三方接口的可达性和可用结果取决于用户网络及来源服务；收藏和历史不做云同步。JMComic 项目与文档：`https://github.com/hect0x7/JMComic-Crawler-Python`、`https://jmcomic.readthedocs.io/`。
+应用采用 JMComic 的单页搜索、作品与章节实体以及图片解析接口。第三方接口的可达性和可用结果取决于用户网络及来源服务。收藏和历史保存在本机。[JMComic 官方项目](https://github.com/hect0x7/JMComic-Crawler-Python) · [JMComic 2.7.15 发布包](https://pypi.org/project/jmcomic/2.7.15/)

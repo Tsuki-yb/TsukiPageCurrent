@@ -7,7 +7,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 from jmcomic import JmImageDetail, JmSearchPage
 from PIL import Image
+from requests import exceptions as http_errors
 import jm_bridge
+from tpc_network import NetworkFailure
 
 
 class Album(list):
@@ -38,6 +40,9 @@ class BridgeTests(unittest.TestCase):
         self.mock_client = patch.object(jm_bridge, "_client", return_value=self.client)
         self.mock_client.start()
         self.addCleanup(self.mock_client.stop)
+        pictures = patch.object(jm_bridge._state, "pictures", self.client.postman, create=True)
+        pictures.start()
+        self.addCleanup(pictures.stop)
 
     def test_blank_search_uses_selected_order_and_normalizes_unsupported_time(self):
         self.client.categories_filter.return_value = JmSearchPage([("123", {"name": "示例"})], 10_000)
@@ -135,6 +140,24 @@ class BridgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(jm_bridge, "MAX_IMAGE_BYTES", 6):
             with self.assertRaisesRegex(ValueError, "transfer limit"):
                 jm_bridge.fetch_image(self.response.url, Path(folder) / "raw")
+
+    def test_cdn_fallback_preserves_image_path_and_query(self):
+        original = "https://first.example/media/photos/1/00001.webp?v=12"
+        alternate = "https://second.example/media/photos/1/00001.webp?v=12"
+        parsed = ("/media/photos/1/00001.webp?v=12", ["first.example", "second.example"])
+        with (
+            patch.object(jm_bridge.JmcomicText, "parse_jm_media_url", return_value=parsed),
+            patch.object(jm_bridge, "_stream_image", side_effect=[http_errors.ConnectTimeout(), None]) as stream,
+        ):
+            jm_bridge.fetch_image(original, "file")
+        self.assertEqual([call.args for call in stream.call_args_list], [(original, "file"), (alternate, "file")])
+
+    def test_proxy_error_does_not_retry_through_another_image_node(self):
+        url = "https://example.com/media/photos/1/00001.webp"
+        with patch.object(jm_bridge, "_stream_image", side_effect=http_errors.ProxyError()) as stream:
+            with self.assertRaisesRegex(NetworkFailure, "PROXY"):
+                jm_bridge.fetch_image(url, "file")
+        stream.assert_called_once()
 
     def test_decode_rejects_oversize_before_restoration(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(jm_bridge, "MAX_IMAGE_PIXELS", 100):

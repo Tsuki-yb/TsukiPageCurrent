@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
     private int searchOffset;
     private boolean searching;
     private boolean searchFailed;
+    private String searchFailureHint = "";
     private boolean showingSnapshot;
     private ReaderRepository.SearchPage pendingRefresh;
     private boolean personalFallback;
@@ -458,7 +459,10 @@ public final class MainActivity extends Activity {
         }, (page, error) -> {
             searching = false;
             lastRequest = requested;
-            if (error != null) searchFailed = true;
+            if (error != null) {
+                searchFailed = true;
+                searchFailureHint = networkHint(error);
+            }
             else if (requested == 1) {
                 boolean awayFromTop = searchPosition > 0 || searchOffset != 0
                         || (strip != null && strip.getScrollState() != PageStrip.SCROLL_STATE_IDLE);
@@ -498,7 +502,11 @@ public final class MainActivity extends Activity {
         if (pendingRefresh != null) paging.setText("推荐或搜索结果有更新 · 点此刷新");
         else if (searching && showingSnapshot) paging.setText("正在刷新 · 已显示上次结果");
         else if (searching) paging.setText("正在加载第 " + next + " 页…");
-        else if (searchFailed) paging.setText(results.isEmpty() ? "无法连接漫画来源 · 点此重试" : "更新失败 · 正在显示已有结果 · 点此重试");
+        else if (searchFailed) {
+            String failure = searchFailureHint.isEmpty()
+                    ? (results.isEmpty() ? "无法连接漫画来源" : "更新失败") : searchFailureHint;
+            paging.setText(failure + (results.isEmpty() ? "" : " · 正在显示已有结果") + " · 点此重试");
+        }
         else if (next == 0) paging.setText(results.isEmpty() ? (query.text().isEmpty()
                 ? "没有推荐结果 · 试试其他排序或时段" : "没有匹配结果 · 试试其他关键词") : "已显示全部结果");
         else if (results.isEmpty() && lastRequest != 0) paging.setText("当前批次无匹配 · 点此继续查找");
@@ -511,6 +519,17 @@ public final class MainActivity extends Activity {
         }
         return query.text().isEmpty() ? ORDER_NAMES[index(ORDERS, query.order())] + " · "
                 + PERIOD_NAMES[index(PERIODS, query.period())] : query.text();
+    }
+
+    private static String networkHint(Exception failure) {
+        String message = failure == null ? null : failure.getMessage();
+        if (message == null) return "";
+        if (message.contains("NetworkFailure: PROXY")) return "系统代理连接失败";
+        if (message.contains("NetworkFailure: TLS")) return "安全连接校验失败";
+        if (message.contains("NetworkFailure: TIMEOUT")) return "漫画来源响应超时";
+        if (message.contains("NetworkFailure: CONNECTION")) return "无法连接漫画来源";
+        if (message.contains("NetworkFailure: UPSTREAM")) return "漫画来源暂时无法返回数据";
+        return "";
     }
 
     private void library() {
@@ -1092,7 +1111,7 @@ public final class MainActivity extends Activity {
         column.addView(openingStatus);
         albumJob = repo.albumIndex(book.id(), refresh, (value, error) -> {
             if (!screen.equals("reader") || opening != book) return;
-            if (error != null || value.parts().isEmpty()) { retryBook(book); return; }
+            if (error != null || value.parts().isEmpty()) { retryBook(book, error); return; }
             plan = value;
             incoming = new ReaderRepository.Album(value.book(), value.author(), new ArrayList<>(), new ArrayList<>());
             openingStatus.setText("正在打开首章，后续章节将继续加载…");
@@ -1102,7 +1121,12 @@ public final class MainActivity extends Activity {
     }
 
     private void retryBook(ReaderStore.Book book) {
-        openingStatus.setText("来源未返回可阅读的正文 · 点此重新获取");
+        retryBook(book, null);
+    }
+
+    private void retryBook(ReaderStore.Book book, Exception error) {
+        String hint = networkHint(error);
+        openingStatus.setText((hint.isEmpty() ? "来源未返回可阅读的正文" : hint) + " · 点此重新获取");
         openingStatus.setTextColor(GREEN);
         openingStatus.setOnClickListener(view -> openBook(book, true));
     }

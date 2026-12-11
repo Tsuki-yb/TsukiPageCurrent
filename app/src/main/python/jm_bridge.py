@@ -8,7 +8,9 @@ from collections import Counter
 from functools import lru_cache
 
 from PIL import Image, UnidentifiedImageError
-from jmcomic import JmMagicConstants as JM, JmImageTool, JmModuleConfig, JmOption
+from jmcomic import JmApiClient, JmMagicConstants as JM, JmImageTool, JmModuleConfig, JmcomicText
+from requests import exceptions as http_errors
+from tpc_network import MobilePostman, deadline, operation, remaining_seconds, require_https
 
 
 _state = threading.local()
@@ -17,18 +19,26 @@ ORDERS = {"mr", "mv", "mp", "tf"}
 PERIODS = {"t", "w", "m", "a"}
 
 
+class _ApiClient(JmApiClient):
+    def fetch_latest_api_domain_for_module(self):
+        with deadline(3):
+            return super().fetch_latest_api_domain_for_module()
+
+
 def _client(alternate=False):
     slot = "alternate" if alternate else "client"
     if not hasattr(_state, slot):
         JmModuleConfig.disable_jm_log()
-        option = JmOption.construct({"log": False, "client": {
-            "impl": "api", "retry_times": 1,
-            "postman": {"type": "requests-session", "meta_data": {"timeout": (4, 8)}},
-        }})
-        domains = list(JmModuleConfig.DOMAIN_API_LIST)
+        domains = list(JmModuleConfig.DOMAIN_API_UPDATED_LIST or JmModuleConfig.DOMAIN_API_LIST)
         if alternate and len(domains) > 1:
             domains = domains[1:] + domains[:1]
-        setattr(_state, slot, option.new_jm_client(domain_list=domains))
+        postman = MobilePostman()
+        try:
+            client = _ApiClient(postman, domains, retry_times=2)
+        except Exception:
+            postman.session.close()
+            raise
+        setattr(_state, slot, client)
     return getattr(_state, slot)
 
 
@@ -50,6 +60,7 @@ def _result(album_id, name, tags, author=None):
     return {"id": str(album_id), "title": str(name), "tags": _tags(tags), "author": "、".join(_tags(author))}
 
 
+@operation(16)
 def search(keyword, mode, order, period, page):
     keyword = keyword.strip()
     page = max(1, int(page))
@@ -75,6 +86,7 @@ def search(keyword, mode, order, period, page):
     return _json({"items": items, "next": page + 1 if len(result) and page < result.page_count else 0})
 
 
+@operation(18)
 def recommend(seeds_json, page, personal):
     seeds = json.loads(seeds_json)
     excluded = {str(seed["id"]) for seed in seeds}
@@ -134,7 +146,7 @@ def _time_window():
 
 @lru_cache(maxsize=64)
 def _album_metadata(album_id, window):
-    return _client().get_album_detail(album_id)
+    return _client().get_album_detail(album_id, allow_redirect=False)
 
 
 @lru_cache(maxsize=128)
@@ -165,6 +177,7 @@ def _preview_page(album_id):
     raise ValueError("No pages in this album")
 
 
+@operation(26)
 def fetch_preview(album_id, target):
     image = _preview_page(album_id)
     fetch_image(image["url"], target)
@@ -176,6 +189,7 @@ def preview(album_id, target):
     download(image["url"], image["scramble"], target)
 
 
+@operation(16)
 def album_index(album_id, refresh=False):
     if refresh:
         _album_metadata.cache_clear()
@@ -185,6 +199,7 @@ def album_index(album_id, refresh=False):
                   "author": str(detail.author or ""), "parts": [str(summary.photo_id) for summary in detail]})
 
 
+@operation(18)
 def pages_for_chapter(chapter_id):
     try:
         chapter = _chapter_metadata(chapter_id, _time_window())
@@ -208,41 +223,54 @@ MAX_IMAGE_PIXELS = 16_000_000
 MAX_IMAGE_EDGE = 32_768
 
 
+@operation(35)
 def fetch_image(url, target):
-    if not url.startswith("https://"):
-        raise ValueError("HTTPS image required")
-    starting = time.monotonic()
-    for attempt in range(2):
+    require_https(url)
+    media = JmcomicText.parse_jm_media_url(url)
+    if media is None:
+        candidates = [url, url]
+    else:
+        path, domains = media
+        candidates = [JmcomicText.format_url(path, domain) for domain in domains[:3]]
+    for attempt, candidate in enumerate(candidates):
         try:
-            _stream_image(url, target, starting)
+            _stream_image(candidate, target)
             return
-        except (ValueError, OSError) as error:
-            # Only retry an interrupted HTTPS transfer. Invalid images and HTTP errors fail immediately.
-            if isinstance(error, ValueError) or attempt or time.monotonic() - starting > 20:
+        except http_errors.RequestException as error:
+            if attempt == len(candidates) - 1 or isinstance(error, (http_errors.SSLError, http_errors.ProxyError)):
                 raise
-            from requests.exceptions import ChunkedEncodingError, ConnectionError, SSLError, Timeout
-            if isinstance(error, SSLError) or not isinstance(error, (ConnectionError, Timeout, ChunkedEncodingError)):
+            if isinstance(error, http_errors.HTTPError):
+                status = error.response.status_code
+                if media is None or (status != 404 and not 500 <= status < 600):
+                    raise
+            elif not isinstance(error, (http_errors.ConnectionError, http_errors.Timeout, http_errors.ChunkedEncodingError)):
                 raise
+            remaining_seconds()
 
 
-def _stream_image(url, target, starting):
+def _stream_image(url, target):
     headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
-    with _client().postman.get(url, headers=headers, stream=True) as response:
+    if not hasattr(_state, "pictures"):
+        _state.pictures = MobilePostman()
+    with _state.pictures.get(url, headers=headers, stream=True, timeout=(4, 8)) as response:
         response.raise_for_status()
-        if not response.url.startswith("https://"):
-            raise ValueError("HTTPS image redirect required")
+        require_https(response.url)
+        mime = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+        if mime in ("text/html", "text/plain", "application/json"):
+            raise http_errors.ChunkedEncodingError("Image node returned a document")
         length = response.headers.get("Content-Length", "")
         if length.isdecimal() and int(length) > MAX_IMAGE_BYTES:
             raise ValueError("Image transfer limit exceeded")
         size = 0
         with open(target, "wb") as output:
             for chunk in response.iter_content(chunk_size=64 * 1024):
+                remaining_seconds()
                 size += len(chunk)
-                if size > MAX_IMAGE_BYTES or time.monotonic() - starting > 35:
+                if size > MAX_IMAGE_BYTES:
                     raise ValueError("Image transfer limit exceeded")
                 output.write(chunk)
         if size == 0:
-            raise ValueError("Empty image")
+            raise http_errors.ChunkedEncodingError("Empty image")
 
 
 def _check_image_dimensions(width, height):

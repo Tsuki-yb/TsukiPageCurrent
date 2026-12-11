@@ -38,6 +38,13 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
@@ -130,6 +137,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("network")) {
+                verifyNetworkTransport(context);
+                result.putString("stream", "\nPASS network: Android HTTPS CONNECT route and connection error display\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("covers")) {
                 verifyCoverThumbnails(context);
                 result.putString("stream", "\nPASS covers: local resume crop, cached favorites, visible-only fallback and offline placeholder\n");
@@ -365,6 +378,65 @@ public final class ReaderSmoke extends Instrumentation {
             if (document != null) context.getContentResolver().delete(document, null, null);
             if (activity != null) runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyNetworkTransport(Context context) throws Exception {
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        ProxySelector before = ProxySelector.getDefault();
+        AtomicReference<String> request = new AtomicReference<>();
+        try (ServerSocket proxy = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            proxy.setSoTimeout(6000);
+            InetSocketAddress address = new InetSocketAddress("127.0.0.1", proxy.getLocalPort());
+            Thread listener = new Thread(() -> {
+                try (Socket client = proxy.accept()) {
+                    client.setSoTimeout(4000);
+                    BufferedReader input = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+                    request.set(input.readLine());
+                    String line;
+                    while ((line = input.readLine()) != null && !line.isEmpty()) {}
+                    client.getOutputStream().write(
+                            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                    .getBytes(StandardCharsets.US_ASCII));
+                } catch (java.io.IOException ignored) {}
+            });
+            listener.setDaemon(true);
+            listener.start();
+            ProxySelector.setDefault(new ProxySelector() {
+                @Override public java.util.List<Proxy> select(URI target) {
+                    return java.util.Collections.singletonList(new Proxy(Proxy.Type.HTTP, address));
+                }
+                @Override public void connectFailed(URI target, java.net.SocketAddress route, java.io.IOException error) {}
+            });
+            try {
+                PyObject postman = python.getModule("tpc_network").get("MobilePostman").call();
+                try {
+                    postman.callAttr("get", "https://tpc-transport.invalid/check");
+                    throw new AssertionError("proxy rejection was not reported");
+                } catch (com.chaquo.python.PyException expected) {
+                    verify(expected.getMessage().contains("ProxyError"), "proxy failure changed type");
+                }
+                verify(request.get() != null && request.get().startsWith("CONNECT tpc-transport.invalid:443 HTTP/"),
+                        "Android proxy was not selected for the HTTPS connection");
+            } finally { ProxySelector.setDefault(before); }
+        }
+
+        PyObject bridge = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", """
+                from tpc_network import NetworkFailure
+                def search(*args):
+                    raise NetworkFailure('TIMEOUT')
+                """, bridge.get("__dict__"));
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.recommendation(ReaderStore.Query.HOME);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> locate(activity, exact("漫画来源响应超时 · 点此重试")) != null, "timeout displayed with retry action");
+        } finally { runOnMainSync(activity::finish); }
     }
 
     private void verifyCoverThumbnails(Context context) throws Exception {
