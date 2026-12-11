@@ -203,17 +203,44 @@ def album(album_id):
     return _json({**detail, "chapters": chapters})
 
 
+MAX_IMAGE_BYTES = 48 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
+MAX_IMAGE_EDGE = 32_768
+
+
 def fetch_image(url, target):
-    response = _client().get_jm_image(url)
-    response.require_success()
-    with open(target, "wb") as output:
-        output.write(response.content)
+    if not url.startswith("https://"):
+        raise ValueError("HTTPS image required")
+    starting = time.monotonic()
+    headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
+    with _client().postman.get(url, headers=headers, stream=True) as response:
+        response.raise_for_status()
+        if not response.url.startswith("https://"):
+            raise ValueError("HTTPS image redirect required")
+        length = response.headers.get("Content-Length", "")
+        if length.isdecimal() and int(length) > MAX_IMAGE_BYTES:
+            raise ValueError("Image transfer limit exceeded")
+        size = 0
+        with open(target, "wb") as output:
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                size += len(chunk)
+                if size > MAX_IMAGE_BYTES or time.monotonic() - starting > 35:
+                    raise ValueError("Image transfer limit exceeded")
+                output.write(chunk)
+        if size == 0:
+            raise ValueError("Empty image")
+
+
+def _check_image_dimensions(width, height):
+    if min(width, height) <= 0 or max(width, height) > MAX_IMAGE_EDGE or width * height > MAX_IMAGE_PIXELS:
+        raise ValueError("Image dimensions exceed decoding limits")
 
 
 def decode_image(source, url, scramble, target):
     image_url = url.split("?", 1)[0]
     try:
         with JmImageTool.open_image(source) as image:
+            _check_image_dimensions(*image.size)
             slices = JmImageTool.get_num_by_url(scramble, image_url)
             JmImageTool.decode_and_save(slices, image, target)
     except UnidentifiedImageError:
@@ -247,6 +274,10 @@ def _decode_android_webp(webp, url, scramble, target):
     output_stream = jclass("java.io.FileOutputStream")
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target) or None) as directory:
         png = os.path.join(directory, "source.png")
+        bounds = jclass("android.graphics.BitmapFactory$Options")()
+        bounds.inJustDecodeBounds = True
+        bitmap_factory.decodeFile(webp, bounds)
+        _check_image_dimensions(bounds.outWidth, bounds.outHeight)
         decoded = bitmap_factory.decodeFile(webp)
         if decoded is None:
             raise UnidentifiedImageError("Android could not decode the WebP image")

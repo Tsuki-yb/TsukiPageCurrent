@@ -26,6 +26,9 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.IntConsumer;
 
 final class PageStrip extends RecyclerView {
@@ -45,6 +48,7 @@ final class PageStrip extends RecyclerView {
     private final LruCache<Integer, File> ready = new LruCache<>(256);
     private final Map<Integer, Float> ratios = new HashMap<>();
     private final Set<Integer> failed = new HashSet<>();
+    private final Set<Integer> repaired = new HashSet<>();
     private final Adapter<ViewHolder> tiles;
     private final Runnable windowChanged;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -143,6 +147,7 @@ final class PageStrip extends RecyclerView {
         ready.evictAll();
         ratios.clear();
         failed.clear();
+        repaired.clear();
         tiles.notifyDataSetChanged();
         scheduleWindow();
     }
@@ -204,6 +209,7 @@ final class PageStrip extends RecyclerView {
         int bound = NO_POSITION;
         ReaderRepository.Media media;
         PageBitmaps.Key decoding;
+        Future<?> decodeTask;
 
         Holder() {
             super(new FrameLayout(getContext()));
@@ -244,7 +250,7 @@ final class PageStrip extends RecyclerView {
             root.setOnClickListener(view -> { if (bound != NO_POSITION) click.accept(bound); });
             textOverlay.setOnClickListener(view -> root.performClick());
             placeholder.setOnClickListener(view -> {
-                if (bound != NO_POSITION && failed.remove(bound)) { paint(bound); request(bound, 1); }
+                if (bound != NO_POSITION && failed.remove(bound)) { repaired.remove(bound); paint(bound); request(bound, 1); }
                 else if (bound != NO_POSITION) click.accept(bound);
             });
         }
@@ -283,7 +289,7 @@ final class PageStrip extends RecyclerView {
             }
             decoding = key;
             int serial = ++revision;
-            decoder.execute(() -> {
+            Runnable work = () -> {
                 Bitmap bitmap = repo.bitmaps.decode(key, file);
                 ui.post(() -> {
                     if (disposed || bound != position || revision != serial) return;
@@ -292,10 +298,21 @@ final class PageStrip extends RecyclerView {
                     else {
                         ready.remove(position);
                         failed.add(position);
+                        repo.invalidateImage(media, file, () -> {
+                            if (disposed || bound != position || revision != serial || !repaired.add(position) || !failed.remove(position)) return;
+                            request(position, 1);
+                        });
                         paint(position);
                     }
                 });
-            });
+            };
+            try {
+                if (decoder instanceof ThreadPoolExecutor executor) decodeTask = executor.submit(work);
+                else decoder.execute(work);
+            } catch (RejectedExecutionException busy) {
+                decoding = null;
+                ui.postDelayed(() -> { if (!disposed && bound == position && revision == serial) paint(position); }, 60);
+            }
         }
 
         void showBitmap(int position, Bitmap bitmap) {
@@ -313,6 +330,11 @@ final class PageStrip extends RecyclerView {
 
         void recycle() {
             revision++;
+            if (decodeTask != null) {
+                decodeTask.cancel(false);
+                if (decoder instanceof ThreadPoolExecutor executor && decodeTask instanceof Runnable queued) executor.remove(queued);
+                decodeTask = null;
+            }
             bound = NO_POSITION;
             media = null;
             decoding = null;

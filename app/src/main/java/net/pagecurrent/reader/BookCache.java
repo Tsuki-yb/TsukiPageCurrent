@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -55,6 +56,26 @@ final class BookCache {
         if (!target.isFile() || target.length() == 0 || target.lastModified() < cutoff(now)) return null;
         target.setLastModified(now);
         return target;
+    }
+
+    synchronized File image(String id, Kind kind, String name) {
+        File target = hit(id, kind, name);
+        if (target == null || validImage(target)) return target;
+        target.delete();
+        return null;
+    }
+
+    synchronized void discardImage(String id, Kind kind, String name, File expected) {
+        File target = file(id, kind, name);
+        if (target.equals(expected)) target.delete();
+    }
+
+    private static boolean validImage(File target) {
+        try (RandomAccessFile input = new RandomAccessFile(target, "r")) {
+            if (input.length() < 45 || input.readLong() != 0x89504e470d0a1a0aL) return false;
+            input.seek(input.length() - 12);
+            return input.readInt() == 0 && input.readInt() == 0x49454e44 && input.readInt() == 0xae426082;
+        } catch (IOException ignored) { return false; }
     }
 
     synchronized JSONObject json(String id, String name) {

@@ -71,7 +71,8 @@ public final class MainActivity extends Activity {
     private static final String[] CACHE_TYPES = {"展示首图", "目录与章节信息", "正文图片"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService decoder = Executors.newFixedThreadPool(2);
+    private final ExecutorService decoder = new java.util.concurrent.ThreadPoolExecutor(2, 2, 0,
+            java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(24));
     private final ExecutorService exports = Executors.newSingleThreadExecutor();
     private final ExecutorService cacheWork = Executors.newSingleThreadExecutor();
     private final List<ReaderStore.Book> results = new ArrayList<>();
@@ -743,7 +744,7 @@ public final class MainActivity extends Activity {
         preload.add(repo.chapter(source.book().id(), source.parts().get(index), index == chapterCursor ? 3 : 12,
                 (chapter, error) -> {
                     if (plan != source) return;
-                    if (error != null) missing.add(index);
+                    if (error != null || chapter.pages().isEmpty()) missing.add(index);
                     else { chaptersReady++; received.put(index, chapter); }
                     appendChapters();
                     if (album != null) updatePreload();
@@ -951,10 +952,12 @@ public final class MainActivity extends Activity {
         if (instant != null) artwork.setImageBitmap(instant);
         else relatedImages.add(repo.image(media, 16, (file, error) -> {
             if (album != current || error != null) return;
-            decoder.execute(() -> {
-                Bitmap bitmap = repo.bitmaps.decode(key, file);
-                ui.post(() -> { if (album == current && !isDestroyed() && bitmap != null) artwork.setImageBitmap(bitmap); });
-            });
+            try {
+                decoder.execute(() -> {
+                    Bitmap bitmap = repo.bitmaps.decode(key, file);
+                    ui.post(() -> { if (album == current && !isDestroyed() && bitmap != null) artwork.setImageBitmap(bitmap); });
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {}
         }));
         return card;
     }
@@ -972,7 +975,7 @@ public final class MainActivity extends Activity {
         if (!missing.isEmpty()) preloadStatus.setText(missing.size() + " 章加载失败 · 点此重试");
         else if (chapterCursor < plan.parts().size()) preloadStatus.setText("章节加载中 · " + chaptersReady + " / " + plan.parts().size());
         else if (!preloadWhole) preloadStatus.setText("目录已就绪 · 点此缓存全册");
-        else if (loadedPages == total) preloadStatus.setText("全册已缓存 · 点击漫画可隐藏工具栏");
+        else if (total > 0 && loadedPages == total) preloadStatus.setText("全册已缓存 · 点击漫画可隐藏工具栏");
         else if (loadedPages + failedPages == total) preloadStatus.setText("已缓存 " + loadedPages + " / " + total
                 + " 页 · " + failedPages + " 页失败，点此重试");
         else preloadStatus.setText("全册加载中  ·  " + loadedPages + " / " + total + " 页");
@@ -1054,7 +1057,7 @@ public final class MainActivity extends Activity {
     private void exportPdf() {
         if (pdf.ready()) { selectPdfDestination(); return; }
         if (pdf.busy()) { toast(pdf.status()); return; }
-        if (plan != null && chapterCursor < plan.parts().size()) {
+        if (plan == null || !missing.isEmpty() || chapterCursor < plan.parts().size()) {
             toast(missing.isEmpty() ? "请等待全册目录加载完成" : "请先重试加载失败的章节");
             return;
         }
@@ -1083,8 +1086,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); pdf.save(state); }
-    @Override protected void onResume() { super.onResume(); sweepCache(false); }
-    @Override protected void onPause() { saveProgress.run(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); repo.pauseBackground(false); sweepCache(false); }
+    @Override protected void onPause() { saveProgress.run(); repo.pauseBackground(true); super.onPause(); }
 
     @Override public void onBackPressed() {
         if (screen.equals("reader")) exitReader();

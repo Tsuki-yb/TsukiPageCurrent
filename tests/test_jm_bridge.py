@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from jmcomic import JmImageDetail, JmSearchPage
 from PIL import Image
@@ -30,6 +30,11 @@ class BridgeTests(unittest.TestCase):
         jm_bridge._album_metadata.cache_clear()
         jm_bridge._chapter_metadata.cache_clear()
         self.client = Mock()
+        self.client.postman.get.return_value = MagicMock()
+        self.response = self.client.postman.get.return_value.__enter__.return_value
+        self.response.url = "https://example.com/image"
+        self.response.headers = {}
+        self.response.iter_content.return_value = [b"raw image"]
         self.mock_client = patch.object(jm_bridge, "_client", return_value=self.client)
         self.mock_client.start()
         self.addCleanup(self.mock_client.stop)
@@ -85,14 +90,14 @@ class BridgeTests(unittest.TestCase):
         self.client.get_album_detail.return_value = Album([SimpleNamespace(photo_id=photo_id) for photo_id in ("123", "124", "125")])
         self.client.get_photo_detail.side_effect = [Chapter("空", "123", 0), Chapter("空", "123", 0),
                                                     Chapter("第一章", "124", 3)]
-        self.client.get_jm_image.return_value.content = b"raw image"
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "raw.download"
             preview = json.loads(jm_bridge.fetch_preview("123", source))
             self.assertEqual(preview["key"], "p-124-1")
             self.assertEqual(source.read_bytes(), b"raw image")
-        self.client.get_jm_image.assert_called_once_with("https://example.com/media/photos/124/00001.jpg")
-        self.client.get_jm_image.return_value.transfer_to.assert_not_called()
+        self.client.postman.get.assert_called_once()
+        self.assertEqual(self.client.postman.get.call_args.args[0], "https://example.com/media/photos/124/00001.jpg")
+        self.assertTrue(self.client.postman.get.call_args.kwargs["stream"])
         self.assertEqual(self.client.get_photo_detail.call_count, 3)
 
     def test_empty_mirror_recovers_and_preview_shares_good_chapter_with_reader(self):
@@ -101,7 +106,6 @@ class BridgeTests(unittest.TestCase):
         backup.get_photo_detail.return_value = Chapter("恢复", "123", 3)
         self.client.get_photo_detail.return_value = Chapter("空", "123", 0)
         with patch.object(jm_bridge, "_client", side_effect=lambda alternate=False: backup if alternate else self.client):
-            self.client.get_jm_image.return_value.content = b"raw image"
             with tempfile.TemporaryDirectory() as folder:
                 jm_bridge.fetch_preview("123", Path(folder) / "raw.download")
             plan = json.loads(jm_bridge.album_index("123"))
@@ -110,7 +114,7 @@ class BridgeTests(unittest.TestCase):
         self.client.get_album_detail.assert_called_once()
         self.client.get_photo_detail.assert_called_once()
         backup.get_photo_detail.assert_called_once()
-        self.client.get_jm_image.assert_called_once()
+        self.client.postman.get.assert_called_once()
 
     def test_decode_existing_download_restores_pixels_without_using_network(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -124,7 +128,23 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(output.size, (40, 20))
                 self.assertEqual(output.getpixel((0, 0)), (0, 0, 255))
                 self.assertEqual(output.getpixel((0, 19)), (255, 0, 0))
-        self.client.get_jm_image.assert_not_called()
+        self.client.postman.get.assert_not_called()
+
+    def test_transfer_caps_chunked_responses_without_content_length(self):
+        self.response.iter_content.return_value = [b"abcd", b"efgh"]
+        with tempfile.TemporaryDirectory() as folder, patch.object(jm_bridge, "MAX_IMAGE_BYTES", 6):
+            with self.assertRaisesRegex(ValueError, "transfer limit"):
+                jm_bridge.fetch_image(self.response.url, Path(folder) / "raw")
+
+    def test_decode_rejects_oversize_before_restoration(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(jm_bridge, "MAX_IMAGE_PIXELS", 100):
+            source = Path(folder) / "raw.png"
+            target = Path(folder) / "decoded.png"
+            with Image.new("RGB", (20, 20)) as image:
+                image.save(source)
+            with self.assertRaisesRegex(ValueError, "dimensions"):
+                jm_bridge.decode_image(str(source), self.response.url, 1, str(target))
+            self.assertFalse(target.exists())
 
     def test_album_preserves_chapter_and_page_order_without_fetching_images(self):
         self.client.get_album_detail.return_value = Album([SimpleNamespace(photo_id=photo_id) for photo_id in ("123", "124")])
@@ -132,7 +152,7 @@ class BridgeTests(unittest.TestCase):
         manifest = json.loads(jm_bridge.album("123"))
         self.assertEqual([[page["key"] for page in group["pages"]] for group in manifest["chapters"]],
                          [["p-123-1", "p-123-2"], ["p-124-1"]])
-        self.client.get_jm_image.assert_not_called()
+        self.client.postman.get.assert_not_called()
 
     def test_id_search_bypasses_keyword_endpoint(self):
         self.client.get_album_detail.return_value = Album()

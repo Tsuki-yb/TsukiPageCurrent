@@ -51,7 +51,8 @@ final class ReaderRepository {
 
     private static final Comparator<Job<?>> JOB_ORDER =
             Comparator.<Job<?>>comparingInt(job -> job.priority).thenComparingLong(job -> job.sequence);
-    private static final int DECODE_WORKERS = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2));
+    private static final int DECODE_WORKERS = Runtime.getRuntime().maxMemory() >= 256L * 1024 * 1024
+            && Runtime.getRuntime().availableProcessors() >= 4 ? 2 : 1;
 
     private final Context context;
     final BookCache cache;
@@ -74,6 +75,7 @@ final class ReaderRepository {
     private int imagesInPipeline;
     private int decoding;
     private boolean keepListSlot;
+    private boolean pauseBackground;
     private long nextSequence;
     private boolean closed;
     private volatile PyObject bridge;
@@ -89,6 +91,8 @@ final class ReaderRepository {
     void setLimits(int limit, int autoLimit) { this.limit = limit; this.autoLimit = autoLimit; pump(); }
 
     void keepListSlot(boolean enabled) { keepListSlot = enabled; pump(); }
+
+    void pauseBackground(boolean paused) { pauseBackground = paused; pump(); }
 
     void noteBook(ReaderStore.Book book) { knownBooks.put(book.id(), book); }
 
@@ -249,7 +253,7 @@ final class ReaderRepository {
 
     private void findLocalImage(String key, Flight flight, Media media, BookCache.Kind kind) {
         disk.execute(() -> {
-            File file = cache.hit(media.albumId(), kind, media.key() + ".png");
+            File file = cache.image(media.albumId(), kind, media.key() + ".png");
             ui.post(() -> {
                 if (closed || flights.get(key) != flight) return;
                 if (file != null) finishImage(key, flight, file, null);
@@ -296,7 +300,7 @@ final class ReaderRepository {
     private StagedImage transfer(Media media, BookCache.Kind kind) throws Exception {
         String name = media.key() + ".png";
         long revision = cache.epoch();
-        File target = cache.hit(media.albumId(), kind, name);
+        File target = cache.image(media.albumId(), kind, name);
         if (target != null) return new StagedImage(target, null, 0, revision);
         File source = cache.temporary(".download");
         boolean retained = false;
@@ -342,6 +346,14 @@ final class ReaderRepository {
         } finally {
             partial.delete();
         }
+    }
+
+    void invalidateImage(Media media, File expected, Runnable finished) {
+        BookCache.Kind kind = media.url() == null ? BookCache.Kind.COVER : BookCache.Kind.PAGES;
+        disk.execute(() -> {
+            cache.discardImage(media.albumId(), kind, media.key() + ".png", expected);
+            ui.post(() -> { if (!closed) finished.run(); });
+        });
     }
 
     private static void trimCover(File source, File target, int width, int height) throws IOException {
@@ -405,12 +417,12 @@ final class ReaderRepository {
     private void pump() {
         while (!closed && active < limit && !waiting.isEmpty()) {
             Job<?> job = waiting.peek();
-            if (job.transfer && imagesInPipeline >= Math.max(4, limit + DECODE_WORKERS)) {
-                job = waiting.stream().filter(candidate -> !candidate.transfer).min(JOB_ORDER).orElse(null);
+            if (transferBlocked(job)) {
+                job = waiting.stream().filter(candidate -> !transferBlocked(candidate)).min(JOB_ORDER).orElse(null);
                 if (job == null) return;
             }
             int priority = job.priority;
-            if (priority >= 4 && autoActive >= autoLimit) return;
+            if (priority >= 4 && (pauseBackground || autoActive >= autoLimit)) return;
             if (keepListSlot && limit > 1 && priority > 0 && foregroundLists == 0 && active >= limit - 1) return;
             waiting.remove(job);
             job.started = true;
@@ -421,6 +433,11 @@ final class ReaderRepository {
             active++;
             workers.execute(job::run);
         }
+    }
+
+    private boolean transferBlocked(Job<?> job) {
+        int capacity = Math.max(4, limit + DECODE_WORKERS);
+        return job.transfer && imagesInPipeline >= (job.priority >= 4 ? capacity - 1 : capacity);
     }
 
     private final class Job<Value> implements Ticket {
