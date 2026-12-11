@@ -128,6 +128,12 @@ final class PageStrip extends RecyclerView {
     private void scheduleWindow() { removeCallbacks(sync); if (!disposed) post(sync); }
     int first() { return layout.findFirstVisibleItemPosition(); }
     int last() { return layout.findLastVisibleItemPosition(); }
+    boolean hasVisiblePage() {
+        for (int position = Math.max(0, first()); position <= Math.min(last(), source.size() - 1); position++) {
+            if (findViewHolderForAdapterPosition(position) instanceof Holder holder && holder.art.getDrawable() != null) return true;
+        }
+        return false;
+    }
     void setFooter(View view) {
         if (footer != null) return;
         footer = view;

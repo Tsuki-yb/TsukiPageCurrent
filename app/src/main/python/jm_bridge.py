@@ -92,8 +92,8 @@ def search(keyword, mode, order, period, page):
 
 
 @operation(18)
-def recommend(seeds_json, page, personal):
-    profile = Recommendations(json.loads(seeds_json))
+def recommend(seeds_json, page, personal, activity_json="[]"):
+    profile = Recommendations(json.loads(seeds_json), json.loads(activity_json), personal)
     queries = profile.queries()
     client = _client() if queries else None
     next_page = False
@@ -121,23 +121,47 @@ def recommend(seeds_json, page, personal):
             next_page |= page < ranked.page_count
         elif broaden is None:
             broaden = signal
-    if not profile.candidates and not next_page and broaden is not None:
+    if profile.candidates.keys() <= profile.excluded and not next_page and broaden is not None:
         try:
             ranked = collect(broaden, False)
             next_page = bool(len(ranked)) and page < ranked.page_count
         except Exception as error:
             last_error = error
     items = profile.ranked(personal)
+    cache = {"queries": queries, "pool": profile.pool(), "complete": last_error is None}
     if items or (personal and next_page):
-        return _json({"items": items, "next": page + 1 if personal and next_page else 0})
+        return _json({"items": items, "next": page + 1 if personal and next_page else 0, "cache": cache})
     if personal:
         fallback = json.loads(search("", "all", "tf", "a", page))
-        fallback["items"] = list(profile.unique(fallback["items"]))
+        cache["popular"] = fallback["items"]
+        fallback["items"] = list(profile.unique(cache["popular"]))
+        fallback["cache"] = cache
         fallback["fallback"] = True
         return _json(fallback)
     if last_error is not None:
         raise last_error
     return _json({"items": [], "next": 0})
+
+
+def rerank_recommendations(seeds_json, activity_json, personal, payload):
+    profile = Recommendations(json.loads(seeds_json), json.loads(activity_json), personal)
+    page = json.loads(payload)
+    cache = page.get("cache")
+    if cache is None:
+        page["items"] = list(profile.unique(page["items"]))
+        page["current"] = False
+        return _json(page)
+    profile.restore(cache["pool"])
+    items = profile.ranked(personal)
+    fallback = not items and page.get("fallback", False)
+    if fallback:
+        popular = cache.get("popular", [])
+        items = profile.rank_popular_matches(popular)
+        fallback = not items
+        if fallback:
+            items = list(profile.unique(popular))
+    current = cache["complete"] and set(profile.queries()) == {tuple(query) for query in cache["queries"]}
+    return _json({"items": items, "next": page["next"], "fallback": fallback, "current": current})
 
 
 class EmptyChapter(ValueError):

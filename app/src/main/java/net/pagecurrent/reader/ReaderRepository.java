@@ -42,6 +42,7 @@ final class ReaderRepository {
     record Plan(ReaderStore.Book book, String author, List<String> parts) {}
     record ChapterPages(String title, List<Page> pages) {}
     record Album(ReaderStore.Book book, String author, List<Page> pages, List<Chapter> chapters) {}
+    private record RecommendationInput(String seeds, String activity, boolean personal, String legacyKey) {}
     interface Ticket { void cancel(); default void promote(int priority) {} }
 
     private record StagedImage(File file, String url, int scramble, long revision) {
@@ -114,19 +115,36 @@ final class ReaderRepository {
 
     Ticket search(ReaderStore.Query query, int page, List<ReaderStore.Book> favorites, boolean force,
                   Consumer<SearchPage> cached, BiConsumer<SearchPage, Exception> done) {
+        return search(query, page, favorites, "[]", force, cached, done);
+    }
+
+    Ticket search(ReaderStore.Query query, int page, List<ReaderStore.Book> favorites, String activity, boolean force,
+                  Consumer<SearchPage> cached, BiConsumer<SearchPage, Exception> done) {
         boolean personal = query.order().equals(ReaderStore.Query.PERSONAL);
         String seeds = personal ? seeds(favorites) : "";
         String queryKey = new JSONArray(java.util.Arrays.asList(query.text(), query.mode(), query.order(), query.period(), seeds)).toString();
         String key = page == 1 ? queryKey : page + ":" + queryKey;
-        return result(0, key, force, page == 1 ? cached : null, () -> personal
-                ? bridge().callAttr("recommend", seeds, page, true).toString()
-                : bridge().callAttr("search", query.text(), query.mode(), query.order(), query.period(), page).toString(), done);
+        Consumer<SearchPage> snapshot = page == 1 ? cached : null;
+        if (personal) {
+            return recommendations(0, "personal:" + page, page, force, snapshot, done,
+                    new RecommendationInput(seeds, activity, true, key));
+        }
+        return result(0, key, force, snapshot,
+                () -> bridge().callAttr("search", query.text(), query.mode(), query.order(), query.period(), page).toString(),
+                done, null);
     }
 
-    Ticket related(ReaderStore.Book book, BiConsumer<SearchPage, Exception> done) {
+    Ticket related(ReaderStore.Book book, String activity, BiConsumer<SearchPage, Exception> done) {
         String seeds = seeds(java.util.Collections.singletonList(book));
-        return result(8, "related:" + seeds, false, null,
-                () -> bridge().callAttr("recommend", seeds, 1, false).toString(), done);
+        return recommendations(8, "related-profile:" + seeds, 1, false, null, done,
+                new RecommendationInput(seeds, activity, false, "related:" + seeds));
+    }
+
+    private Ticket recommendations(int priority, String key, int page, boolean force, Consumer<SearchPage> cached,
+                                  BiConsumer<SearchPage, Exception> done, RecommendationInput input) {
+        return result(priority, key, force, cached,
+                () -> bridge().callAttr("recommend", input.seeds(), page, input.personal(), input.activity()).toString(),
+                done, input);
     }
 
     private static String seeds(List<ReaderStore.Book> books) {
@@ -138,26 +156,35 @@ final class ReaderRepository {
     }
 
     private Ticket result(int priority, String key, boolean force, Consumer<SearchPage> cached,
-                          Callable<String> fetch, BiConsumer<SearchPage, Exception> done) {
+                          Callable<String> fetch, BiConsumer<SearchPage, Exception> done, RecommendationInput input) {
         Deferred request = new Deferred();
         disk.execute(() -> {
             ResultCache.Snapshot snapshot = resultCache.read(key);
+            if (snapshot == null && input != null) snapshot = resultCache.read(input.legacyKey());
             SearchPage available = null;
+            boolean fresh = false;
             if (snapshot != null) {
-                try { available = parseSearch(snapshot.json()); } catch (Exception ignored) {}
+                try {
+                    JSONObject page = new JSONObject(input == null ? snapshot.json()
+                            : bridge().callAttr("rerank_recommendations", input.seeds(), input.activity(),
+                                    input.personal(), snapshot.json()).toString());
+                    available = parseSearch(page);
+                    fresh = snapshot.fresh() && page.optBoolean("current", true);
+                } catch (Exception ignored) {}
             }
             SearchPage saved = available;
+            boolean current = fresh;
             ui.post(() -> {
                 if (closed || request.cancelled) return;
-                if (saved != null && !force && snapshot.fresh()) {
+                if (saved != null && !force && current) {
                     done.accept(saved, null);
                     return;
                 }
-                if (saved != null && cached != null) cached.accept(saved);
+                if (saved != null && cached != null && !saved.items().isEmpty()) cached.accept(saved);
                 request.delegate = submit(priority, () -> {
                     long revision = resultCache.generation();
                     String payload = fetch.call();
-                    SearchPage value = parseSearch(payload);
+                    SearchPage value = parseSearch(new JSONObject(payload));
                     if (!value.items().isEmpty()) resultCache.write(key, payload, revision);
                     else resultCache.remove(key, revision);
                     return value;
@@ -170,8 +197,7 @@ final class ReaderRepository {
         return request;
     }
 
-    private SearchPage parseSearch(String payload) throws Exception {
-        JSONObject json = new JSONObject(payload);
+    private SearchPage parseSearch(JSONObject json) throws Exception {
         JSONArray rows = json.getJSONArray("items");
         List<ReaderStore.Book> books = new ArrayList<>();
         for (int position = 0; position < rows.length(); position++) {

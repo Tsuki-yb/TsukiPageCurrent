@@ -1,4 +1,5 @@
 import re
+import time
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ GENERIC_TAGS = {"其他", "同人", "短篇", "单本", "單本", "单行本", "
 UNKNOWN_AUTHORS = {"未知", "佚名", "不详", "不詳", "unknown", "default_author", "n/a", "-", "?"}
 FIELDS = {"tag": "tags", "work": "works", "character": "characters"}
 WEIGHTS = {"tag": 1, "character": 1.15, "work": 1.3, "author": 1.45}
+DAY_MS = 86_400_000
 
 
 def normalized(value):
@@ -49,21 +51,45 @@ class Candidate:
 
 
 class Recommendations:
-    def __init__(self, seeds):
+    def __init__(self, seeds, activity=(), personal=False):
         self.seeds = seeds
         self.labels = {}
         self.support = defaultdict(dict)
         self.weights = Counter()
+        self.interests = Counter()
+        self.engaged = set()
         self.candidates = {}
         self.excluded = {str(seed["id"]) for seed in seeds}
         # Favorites are stored newest first. Recency nudges the profile without
         # losing a theme that recurs across several older favorites.
         for index, seed in enumerate(seeds[:12]):
-            for signal, label in _signals(seed).items():
-                self.labels.setdefault(signal, label)
-                weight = (1 - index / 24) * WEIGHTS[signal[0]]
-                self.support[signal][index] = weight
-                self.weights[signal] += weight
+            self._add_interest(seed, 1 - index / 24)
+        now = time.time() * 1000
+
+        def recency(timestamp):
+            age = max(0, now - timestamp) / DAY_MS
+            return 2 ** (-age / 7) if timestamp and age < 30 else 0
+
+        for book in activity[:32]:
+            reading = recency(book.get("engaged", 0))
+            opening = recency(book.get("opened", 0))
+            strength = 0.24 * opening + 0.85 * reading
+            if not strength:
+                continue
+            if reading:
+                self.engaged.add(str(book["id"]))
+            for signal in _signals(book):
+                self.interests[signal] += strength * WEIGHTS[signal[0]]
+            if personal:
+                self._add_interest(book, strength)
+
+    def _add_interest(self, book, strength):
+        for signal, label in _signals(book).items():
+            self.labels.setdefault(signal, label)
+            weight = strength * WEIGHTS[signal[0]]
+            book_id = str(book["id"])
+            self.support[signal][book_id] = self.support[signal].get(book_id, 0) + weight
+            self.weights[signal] += weight
 
     def queries(self):
         remaining = sorted(self.labels)
@@ -84,8 +110,6 @@ class Recommendations:
         return queries
 
     def add(self, book, signal, position, exact):
-        if book["id"] in self.excluded:
-            return
         signals = _signals(book)
         if signal not in signals and (not exact or any(scope == signal[0] for scope, _ in signals)):
             return
@@ -98,9 +122,21 @@ class Recommendations:
                 previous[field_name] = _merge_labels(previous[field_name], book[field_name])
             previous["author"] = "、".join(_merge_labels(_authors(previous), _authors(book)))
             candidate.position = min(candidate.position, position)
-        candidate.matches.update(self.weights.keys() & signals.keys())
+        candidate.matches.update(signals)
         # Precise search can supply evidence when the result omits metadata.
         candidate.matches.add(signal)
+
+    def pool(self):
+        return [[entry.book, sorted(entry.matches), entry.position] for entry in self.candidates.values()]
+
+    def restore(self, pool):
+        self.candidates = {book["id"]: Candidate(book, {tuple(signal) for signal in matches}, position)
+                           for book, matches, position in pool}
+
+    def rank_popular_matches(self, books):
+        self.candidates = {book["id"]: Candidate(book, set(_signals(book)), position)
+                           for position, book in enumerate(books)}
+        return self.ranked(True)
 
     def unique(self, books):
         titles = defaultdict(list)
@@ -120,13 +156,23 @@ class Recommendations:
 
     def ranked(self, personal):
         authors_seen = Counter()
-        scores = {
-            key: sum(self.weights[signal] ** 0.5 for signal in sorted(candidate.matches))
-            + 0.18 / (1 + candidate.position / 5)
-            for key, candidate in self.candidates.items()
-        }
-        ordered = sorted(self.candidates.values(), key=lambda item: (-scores[item.book["id"]], item.book["id"]))
-        books = list(self.unique([candidate.book for candidate in ordered]))
+        scores = {}
+        for key, candidate in self.candidates.items():
+            if key in self.excluded:
+                continue
+            matches = sorted(self.weights.keys() & candidate.matches)
+            if not matches:
+                continue
+            similarity = sum(self.weights[signal] ** 0.5 for signal in matches)
+            score = similarity + 0.18 / (1 + candidate.position / 5)
+            if personal:
+                score -= 0.25 if key in self.engaged else 0
+            else:
+                affinity = sum(self.interests[signal] ** 0.5 for signal in sorted(candidate.matches))
+                score += 0.35 * affinity / (1 + affinity)
+            scores[key] = score
+        ordered = sorted(scores, key=lambda key: (-scores[key], key))
+        books = list(self.unique([self.candidates[key].book for key in ordered]))
         if not personal:
             return books[:5]
 

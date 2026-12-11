@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -201,6 +202,61 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in results["items"]], ["7"])
         self.assertFalse(results.get("fallback", False))
         self.client.categories_filter.assert_not_called()
+
+    def test_recent_click_reranks_cached_candidates_without_a_search(self):
+        def catalogue(term, *_):
+            return JmSearchPage([("3" if term == "night" else "4",
+                                  {"name": term, "tags": [term]})], 1)
+        self.client.search.side_effect = catalogue
+        seeds = json.dumps([{"id": "1", "tags": ["night"]}, {"id": "2", "tags": ["stars"]}])
+        cached = jm_bridge.recommend(seeds, 1, True)
+        self.assertEqual([item["id"] for item in json.loads(cached)["items"]], ["3", "4"])
+        activity = json.dumps([{"id": "5", "tags": ["stars"], "opened": int(time.time() * 1000)}])
+        ranked = json.loads(jm_bridge.rerank_recommendations(seeds, activity, True, cached))
+        self.assertEqual([item["id"] for item in ranked["items"]], ["4", "3"])
+        self.assertTrue(ranked["current"])
+        self.assertEqual(self.client.search.call_count, 2)
+
+    def test_sustained_reading_outweighs_a_click_and_old_activity_expires(self):
+        def catalogue(term, *_):
+            return JmSearchPage([("11" if term == "night" else "12",
+                                  {"name": term, "tags": [term]})], 1)
+        self.client.search.side_effect = catalogue
+        now = int(time.time() * 1000)
+        behavior = [
+            {"id": "1", "tags": ["night"], "opened": now},
+            {"id": "2", "tags": ["stars"], "opened": now, "engaged": now},
+            {"id": "3", "tags": ["expired"], "opened": now - 31 * 86_400_000, "engaged": now - 31 * 86_400_000},
+        ]
+        ranked = json.loads(jm_bridge.recommend("[]", 1, True, json.dumps(behavior)))
+        self.assertEqual([item["id"] for item in ranked["items"]], ["12", "11"])
+        self.assertEqual([request.args[0] for request in self.client.search.call_args_list], ["stars", "night"])
+
+    def test_cached_popular_page_can_personalize_before_loading_a_new_topic(self):
+        self.client.categories_filter.return_value = JmSearchPage([
+            ("2", {"name": "其他题材", "tags": ["adventure"]}),
+            ("3", {"name": "同题材", "tags": ["moon"]}),
+        ], 2)
+        cached = jm_bridge.recommend("[]", 1, True)
+        activity = json.dumps([{"id": "1", "tags": ["moon"], "opened": int(time.time() * 1000)}])
+        ranked = json.loads(jm_bridge.rerank_recommendations("[]", activity, True, cached))
+        self.assertEqual([item["id"] for item in ranked["items"]], ["3"])
+        self.assertFalse(ranked["fallback"])
+        self.assertFalse(ranked["current"])
+        self.client.search.assert_not_called()
+
+    def test_related_activity_changes_ties_without_searching_unrelated_topics(self):
+        self.client.search.return_value = JmSearchPage([
+            ("2", {"name": "相似", "tags": ["night"]}),
+            ("3", {"name": "相似且常阅读", "tags": ["night", "space"]}),
+        ], 2)
+        seeds = json.dumps([{"id": "1", "tags": ["night"]}])
+        cached = jm_bridge.recommend(seeds, 1, False)
+        activity = json.dumps([{"id": "6", "tags": ["space"], "engaged": int(time.time() * 1000)}])
+        ranked = json.loads(jm_bridge.rerank_recommendations(seeds, activity, False, cached))
+        self.assertEqual([item["id"] for item in ranked["items"]], ["3", "2"])
+        self.assertTrue(ranked["current"])
+        self.client.search.assert_called_once()
 
     def test_preview_fetches_first_image_of_first_nonempty_chapter_only(self):
         self.client.get_album_detail.return_value = Album([SimpleNamespace(photo_id=photo_id) for photo_id in ("123", "124", "125")])

@@ -113,6 +113,8 @@ public final class MainActivity extends Activity {
     private ReaderRepository.SearchPage pendingRefresh;
     private boolean personalFallback;
     private boolean personalDirty;
+    private boolean readerResumed;
+    private int visibleReadingMillis;
     private boolean cacheChanging;
     private long lastSweep;
     private ReaderRepository.Ticket searchJob;
@@ -143,6 +145,7 @@ public final class MainActivity extends Activity {
     private int discoveryHeight;
     private LinearLayout relatedPanel;
     private LinearLayout relatedFooter;
+    private List<ReaderStore.Book> relatedBooks = java.util.Collections.emptyList();
     private LinearLayout readerBar;
     private LinearLayout readerControls;
     private int loadedPages;
@@ -187,7 +190,7 @@ public final class MainActivity extends Activity {
         if (state != null && state.containsKey("reader.book")) {
             try {
                 returnScreen = state.getString("reader.return", "discover");
-                openBook(ReaderStore.Book.read(new org.json.JSONObject(state.getString("reader.book"))));
+                openBook(ReaderStore.Book.read(new org.json.JSONObject(state.getString("reader.book"))), false);
                 return;
             } catch (org.json.JSONException ignored) {}
         }
@@ -451,8 +454,10 @@ public final class MainActivity extends Activity {
         searching = true;
         searchFailed = false;
         updatePaging();
-        List<ReaderStore.Book> favorites = query.order().equals(ReaderStore.Query.PERSONAL) ? store.favorites() : java.util.Collections.emptyList();
-        searchJob = repo.search(query, requested, favorites, retry, page -> {
+        boolean personal = query.order().equals(ReaderStore.Query.PERSONAL);
+        List<ReaderStore.Book> favorites = personal ? store.favorites() : java.util.Collections.emptyList();
+        String activity = personal ? store.recommendationActivity() : "[]";
+        searchJob = repo.search(query, requested, favorites, activity, retry, page -> {
             showingSnapshot = true;
             applyFirstPage(page);
             updatePaging();
@@ -515,7 +520,8 @@ public final class MainActivity extends Activity {
 
     private String discoverNote() {
         if (query.order().equals(ReaderStore.Query.PERSONAL)) {
-            return personalFallback ? "暂无相似项 · 显示点赞榜" : "根据你的收藏";
+            return personalFallback ? "暂无相似项 · 显示点赞榜"
+                    : store.learnRecommendations() ? "随阅读与收藏更新" : "根据你的收藏";
         }
         return query.text().isEmpty() ? ORDER_NAMES[index(ORDERS, query.order())] + " · "
                 + PERIOD_NAMES[index(PERIODS, query.period())] : query.text();
@@ -633,13 +639,23 @@ public final class MainActivity extends Activity {
                 card.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
                 card.setOnLongClickListener(view -> {
                     confirm("移除此条观看历史？", entry.book().title(),
-                            () -> { store.forget(entry); renderLibrary(column, query); });
+                            () -> {
+                                store.forget(entry);
+                                store.forgetRecommendationActivity(entry.book().id());
+                                personalDirty = true;
+                                renderLibrary(column, query);
+                            });
                     return true;
                 });
             }
             if (!entries.isEmpty() && query.trim().isEmpty()) column.addView(button("清空观看历史", false,
-                    () -> confirm("清空观看历史？", "此操作也会移除此设备上的续读位置。",
-                            () -> { store.clear("reading"); renderLibrary(column, query); })));
+                    () -> confirm("清空观看历史？", "续读位置与推荐行为记录也会从本机移除。",
+                            () -> {
+                                store.clear("reading");
+                                store.clearRecommendationActivity();
+                                personalDirty = true;
+                                renderLibrary(column, query);
+                            })));
         } else if (libraryTab.equals("offline")) {
             List<ReaderStore.Offline> items = store.offline();
             if (items.isEmpty() && query.trim().isEmpty()) emptyShelf(column, "暂无离线作品", "在阅读页点按“离线”，即可保存全册。");
@@ -910,6 +926,21 @@ public final class MainActivity extends Activity {
                     sweepCache(true); settings();
                 }));
         addCard(column, "缓存管理", "查看每部作品的缓存，按首图、目录或正文分别清理。", this::cacheManager);
+        section(column, "个性化推荐");
+        addCard(column, "按阅读行为调整", store.learnRecommendations()
+                        ? "已开启 · 根据打开与有效阅读调整权重" : "已关闭 · 根据收藏推荐",
+                () -> choose("按阅读行为调整", new String[]{"开启", "关闭"}, store.learnRecommendations() ? 0 : 1, selected -> {
+                    store.learnRecommendations(selected == 0);
+                    personalDirty = true;
+                    settings();
+                }));
+        addCard(column, "清除推荐行为", "重置本机的打开与有效阅读记录。",
+                () -> confirm("清除推荐行为？", "清除后会从收藏重新建立推荐。",
+                        () -> {
+                            store.clearRecommendationActivity();
+                            personalDirty = true;
+                            toast("已清除推荐行为");
+                        }));
         section(column, "开源信息");
         addCard(column, getString(R.string.about_title),
                 getString(R.string.about_summary, getString(R.string.brand_full_name)), this::showLicense);
@@ -1076,10 +1107,13 @@ public final class MainActivity extends Activity {
     }
 
     private void openBook(ReaderStore.Book book) {
+        rememberInteraction(book, ReaderStore.Interaction.OPEN);
         openBook(book, false);
     }
 
     private void openBook(ReaderStore.Book book, boolean refresh) {
+        ui.removeCallbacks(trackReading);
+        visibleReadingMillis = 0;
         if (!screen.isEmpty() && !screen.equals("reader")) returnScreen = screen;
         if (albumJob != null) albumJob.cancel();
         cancelRelated();
@@ -1113,6 +1147,7 @@ public final class MainActivity extends Activity {
             if (!screen.equals("reader") || opening != book) return;
             if (error != null || value.parts().isEmpty()) { retryBook(book, error); return; }
             personalDirty |= store.refreshFavorite(value.book());
+            rememberInteraction(value.book(), ReaderStore.Interaction.METADATA);
             plan = value;
             incoming = new ReaderRepository.Album(value.book(), value.author(), new ArrayList<>(), new ArrayList<>());
             openingStatus.setText("正在打开首章，后续章节将继续加载…");
@@ -1314,6 +1349,34 @@ public final class MainActivity extends Activity {
         updatePreload();
         exportChanged();
         prepareRelated();
+        startReadingTimer();
+    }
+
+    private boolean rememberInteraction(ReaderStore.Book book, ReaderStore.Interaction interaction) {
+        boolean changed = store.rememberInteraction(book, interaction, System.currentTimeMillis());
+        personalDirty |= changed;
+        return changed;
+    }
+
+    private final Runnable trackReading = new Runnable() {
+        @Override public void run() {
+            if (!readerResumed || album == null || strip == null || !store.learnRecommendations()) return;
+            if (hasWindowFocus() && strip.hasVisiblePage()
+                    && strip.getScrollState() != PageStrip.SCROLL_STATE_SETTLING) visibleReadingMillis += 2_000;
+            if (visibleReadingMillis < 16_000) {
+                ui.postDelayed(this, 2_000);
+            } else if (rememberInteraction(album.book(), ReaderStore.Interaction.READ)
+                    && relatedJob == null && !relatedBooks.isEmpty() && strip.last() < album.pages().size()) {
+                loadRelated(true);
+            }
+        }
+    };
+
+    private void startReadingTimer() {
+        ui.removeCallbacks(trackReading);
+        if (readerResumed && album != null && store.learnRecommendations() && visibleReadingMillis < 16_000) {
+            ui.postDelayed(trackReading, 2_000);
+        }
     }
 
     private void readerWindow() {
@@ -1352,20 +1415,36 @@ public final class MainActivity extends Activity {
     }
 
     private void loadRelated() {
+        loadRelated(false);
+    }
+
+    private void loadRelated(boolean refresh) {
         ReaderRepository.Album current = album;
         LinearLayout panel = relatedPanel;
-        panel.removeAllViews();
         TextView status = label("正在查找相似作品…", 13, MUTED, false);
-        panel.addView(status);
-        relatedJob = repo.related(current.book(), (page, error) -> {
+        if (!refresh) {
+            panel.removeAllViews();
+            panel.addView(status);
+        }
+        String activity = store.recommendationActivity();
+        relatedJob = repo.related(current.book(), activity, (page, error) -> {
             if (album != current || relatedPanel != panel) return;
+            relatedJob = null;
+            if (refresh && (error != null || page.items().isEmpty() || relatedBooks.equals(page.items())
+                    || strip == null || strip.last() >= current.pages().size())) return;
             if (error != null) {
                 status.setText("相似作品加载失败 · 点此重试");
                 status.setOnClickListener(view -> loadRelated());
             } else if (page.items().isEmpty()) status.setText("暂未找到相似作品");
             else {
-                panel.removeView(status);
+                relatedImages.forEach(ReaderRepository.Ticket::cancel);
+                relatedImages.clear();
+                panel.removeAllViews();
+                relatedBooks = page.items();
                 addRelatedCards(current, panel, page.items());
+                if (!refresh && strip.last() < current.pages().size() && !activity.equals(store.recommendationActivity())) {
+                    loadRelated(true);
+                }
             }
         });
     }
@@ -1421,6 +1500,8 @@ public final class MainActivity extends Activity {
 
     private void cancelRelated() {
         if (relatedJob != null) relatedJob.cancel();
+        relatedJob = null;
+        relatedBooks = java.util.Collections.emptyList();
         relatedImages.forEach(ReaderRepository.Ticket::cancel);
         relatedImages.clear();
         relatedPanel = null;
@@ -1547,6 +1628,7 @@ public final class MainActivity extends Activity {
 
     private void exitReader() {
         saveProgress.run();
+        ui.removeCallbacks(trackReading);
         if (albumJob != null) albumJob.cancel();
         cancelRelated();
         preload.forEach(ReaderRepository.Ticket::cancel);
@@ -1567,13 +1649,16 @@ public final class MainActivity extends Activity {
         if (album == null) return;
         boolean own = pdf.belongsTo(album.book().id());
         if (pdf.ready()) {
-            if (own) selectPdfDestination();
-            else new AlertDialog.Builder(this).setTitle("上一份 PDF 等待保存").setMessage(pdf.filename())
-                    .setNeutralButton("保存上一份", (dialog, which) -> selectPdfDestination())
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("生成当前作品", (dialog, which) -> {
-                        if (pdfPreflight()) { pdf.discardReady(); pdf.start(album); }
-                    }).show();
+            if (own) {
+                selectPdfDestination();
+            } else {
+                new AlertDialog.Builder(this).setTitle("上一份 PDF 等待保存").setMessage(pdf.filename())
+                        .setNeutralButton("保存上一份", (dialog, which) -> selectPdfDestination())
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("生成当前作品", (dialog, which) -> {
+                            if (pdfPreflight()) { pdf.discardReady(); pdf.start(album); }
+                        }).show();
+            }
             return;
         }
         if (pdf.busy()) { toast(own ? pdf.status() : "正在处理 " + pdf.filename()); return; }
@@ -1644,12 +1729,16 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        readerResumed = true;
+        startReadingTimer();
         repo.pauseBackground(false);
         offline.active(store.accepted() && store.noticeAccepted());
         sweepCache(false);
     }
 
     @Override protected void onPause() {
+        readerResumed = false;
+        ui.removeCallbacks(trackReading);
         saveProgress.run();
         repo.pauseBackground(true);
         offline.active(false);
@@ -1663,7 +1752,7 @@ public final class MainActivity extends Activity {
         else if (screen.equals("discover") && metadataOrigin != null) {
             ReaderStore.Book origin = metadataOrigin;
             metadataOrigin = null;
-            openBook(origin);
+            openBook(origin, false);
         }
         else super.onBackPressed();
     }

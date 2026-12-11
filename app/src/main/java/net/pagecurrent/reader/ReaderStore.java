@@ -8,8 +8,12 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 final class ReaderStore {
+    enum Interaction { OPEN, READ, METADATA }
+    private static final String ACTIVITY = "recommendation_activity";
+    private static final long ACTIVITY_RETENTION = TimeUnit.DAYS.toMillis(30);
     record Book(String id, String title, List<String> tags, String author, List<String> works, List<String> characters) {
         Book(String id, String title, List<String> tags) { this(id, title, tags, ""); }
         Book(String id, String title, List<String> tags, String author) {
@@ -29,6 +33,11 @@ final class ReaderStore {
             if (!works.isEmpty()) result.put("works", new JSONArray(works));
             if (!characters.isEmpty()) result.put("characters", new JSONArray(characters));
             return result;
+        }
+
+        Book fillMissing(Book saved) {
+            return new Book(id, title, tags.isEmpty() ? saved.tags : tags, author.isEmpty() ? saved.author : author,
+                    works.isEmpty() ? saved.works : works, characters.isEmpty() ? saved.characters : characters);
         }
     }
 
@@ -67,6 +76,65 @@ final class ReaderStore {
     void recommendation(Query query) {
         prefs.edit().putString("recommendation_order", query.order())
                 .putString("recommendation_period", query.period()).apply();
+    }
+
+    boolean learnRecommendations() { return prefs.getBoolean("learn_recommendations", true); }
+    void learnRecommendations(boolean enabled) { prefs.edit().putBoolean("learn_recommendations", enabled).apply(); }
+
+    String recommendationActivity() {
+        return learnRecommendations() ? array(ACTIVITY).toString() : "[]";
+    }
+
+    boolean rememberInteraction(Book book, Interaction interaction, long now) {
+        if (!learnRecommendations()) return false;
+        JSONArray previous = array(ACTIVITY);
+        JSONArray remaining = new JSONArray();
+        long opened = 0;
+        long engaged = 0;
+        JSONObject existing = null;
+        for (int index = 0; index < previous.length(); index++) {
+            JSONObject row = previous.optJSONObject(index);
+            if (row == null || now - Math.max(row.optLong("opened"), row.optLong("engaged")) >= ACTIVITY_RETENTION) continue;
+            if (book.id().equals(row.optString("id"))) {
+                existing = row;
+                opened = row.optLong("opened");
+                engaged = row.optLong("engaged");
+            } else if (remaining.length() < 31) {
+                remaining.put(row);
+            }
+        }
+        if (interaction == Interaction.METADATA && existing == null) return false;
+        try {
+            if (interaction == Interaction.OPEN) {
+                if (opened != 0 && now - opened < TimeUnit.MINUTES.toMillis(10)) return false;
+                opened = now;
+                // Retain richer catalogue metadata when opening a sparse search result.
+                if (existing != null) book = Book.read(existing).fillMissing(book);
+            }
+            if (interaction == Interaction.READ) {
+                if (engaged != 0 && now - engaged < TimeUnit.MINUTES.toMillis(30)) return false;
+                engaged = now;
+            }
+            if (existing != null && interaction != Interaction.OPEN) book = book.fillMissing(Book.read(existing));
+            JSONObject updated = book.json().put("opened", opened).put("engaged", engaged);
+            if (existing != null && updated.toString().equals(existing.toString())) return false;
+            JSONArray activity = new JSONArray().put(updated);
+            for (int index = 0; index < remaining.length(); index++) activity.put(remaining.getJSONObject(index));
+            write(ACTIVITY, activity);
+            return true;
+        } catch (JSONException ignored) { return false; }
+    }
+
+    void clearRecommendationActivity() { clear(ACTIVITY); }
+
+    void forgetRecommendationActivity(String id) {
+        JSONArray previous = array(ACTIVITY);
+        JSONArray activity = new JSONArray();
+        for (int index = 0; index < previous.length(); index++) {
+            JSONObject row = previous.optJSONObject(index);
+            if (row != null && !id.equals(row.optString("id"))) activity.put(row);
+        }
+        if (activity.length() != previous.length()) write(ACTIVITY, activity);
     }
     boolean previews() { return prefs.getBoolean("previews", true); }
     void previews(boolean value) { prefs.edit().putBoolean("previews", value).apply(); }
@@ -212,10 +280,7 @@ final class ReaderStore {
         for (int index = 0; index < items.size(); index++) {
             Book saved = items.get(index);
             if (!saved.id().equals(book.id())) continue;
-            Book updated = new Book(book.id(), book.title(), book.tags().isEmpty() ? saved.tags() : book.tags(),
-                    book.author().isEmpty() ? saved.author() : book.author(),
-                    book.works().isEmpty() ? saved.works() : book.works(),
-                    book.characters().isEmpty() ? saved.characters() : book.characters());
+            Book updated = book.fillMissing(saved);
             if (saved.equals(updated)) return false;
             items.set(index, updated);
             saveFavorites(items);

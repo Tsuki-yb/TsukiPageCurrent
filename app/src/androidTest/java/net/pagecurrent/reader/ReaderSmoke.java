@@ -83,7 +83,7 @@ public final class ReaderSmoke extends Instrumentation {
                                             works=['验收原作'], characters=['验收角色']), author='QA',
                              parts=['1', '2']))
 
-            def recommend(seeds_json, page, personal):
+            def recommend(seeds_json, page, personal, activity_json='[]'):
                 seeds = json.loads(seeds_json)
                 if personal and not seeds:
                     return _json(dict(items=[dict(id='12', title='点赞兜底', tags=['QA'])], next=0, fallback=True))
@@ -194,6 +194,8 @@ public final class ReaderSmoke extends Instrumentation {
             store.previewRows(0);
             store.readerAhead(0);
             store.cacheDays(30);
+            store.learnRecommendations(true);
+            store.clearRecommendationActivity();
             store.clear("favorites");
             store.clear("reading");
             store.clear("queries");
@@ -294,6 +296,12 @@ public final class ReaderSmoke extends Instrumentation {
             screenshot(launched, "qa-reader.png");
             verify(lastPage.isFile(), "last chapter was not loaded");
             verifyRewindUsesDecodedImage(launched, 2);
+            await(() -> store.recommendationActivity().contains("\"engaged\":")
+                    && !store.recommendationActivity().contains("\"engaged\":0"), 270, "sustained reading strength recorded");
+            JSONObject interaction = new JSONArray(store.recommendationActivity()).getJSONObject(0);
+            verify(interaction.getString("id").equals("1") && interaction.getLong("opened") > 0
+                    && interaction.getJSONArray("works").getString(0).equals("验收原作"),
+                    "click and reading signal should use enriched catalogue metadata");
             click(launched, view -> "切换收藏".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()), false);
             verify(store.favorite("1") && store.progress("1") != null, "favorites or reading position missing");
             ReaderStore.Book stored = store.favorites().get(0);
@@ -1075,7 +1083,7 @@ public final class ReaderSmoke extends Instrumentation {
             click(activity, exact("搜索"), false);
             click(activity, exact("最多浏览"), false);
             selectDialogItem("为你推荐");
-            await(() -> firstResult(activity) != null && locate(activity, exact("根据你的收藏")) != null,
+            await(() -> firstResult(activity) != null && locate(activity, exact("随阅读与收藏更新")) != null,
                     1600, "live personalized home recommendations");
         } finally {
             runOnMainSync(activity::finish);
