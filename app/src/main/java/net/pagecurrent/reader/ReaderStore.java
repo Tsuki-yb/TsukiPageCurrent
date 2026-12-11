@@ -162,7 +162,7 @@ final class ReaderStore {
         return false;
     }
 
-    enum OfflineStatus { QUEUED, PAUSED, READY, FAILED }
+    enum OfflineStatus { QUEUED, PAUSED, READY, FAILED, LOW_SPACE }
     record Offline(Book book, OfflineStatus status) {}
 
     List<Offline> offline() {

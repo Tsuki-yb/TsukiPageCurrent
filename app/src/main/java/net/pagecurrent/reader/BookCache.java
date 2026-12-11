@@ -10,12 +10,26 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.CRC32;
 
 final class BookCache {
+    private static final Map<File, BookCache> OPEN_CACHES = new HashMap<>();
+
+    static synchronized BookCache open(File root, File legacyImages, int days) {
+        BookCache cache = OPEN_CACHES.get(root);
+        if (cache == null) {
+            cache = new BookCache(root, legacyImages, days);
+            OPEN_CACHES.put(root, cache);
+        } else cache.setDays(days);
+        return cache;
+    }
+
+    private record Scope(String id, Kind kind) {}
     enum Kind { COVER, CONTENTS, PAGES }
     record Entry(ReaderStore.Book book, long updated, long[] bytes, int[] counts) {
         long total() { return bytes[0] + bytes[1] + bytes[2]; }
@@ -26,6 +40,7 @@ final class BookCache {
     private final File legacyImages;
     private int days;
     private long epoch;
+    private final Map<Scope, Long> clears = new HashMap<>();
     private Set<String> pinned = java.util.Collections.emptySet();
 
     BookCache(File root, File legacyImages, int days) {
@@ -67,8 +82,9 @@ final class BookCache {
         return pinned.contains(id) || target.lastModified() >= cutoff(System.currentTimeMillis()) ? target : null;
     }
 
-    synchronized JSONObject peekJson(String id, String name) {
-        File target = peek(id, Kind.CONTENTS, name);
+    JSONObject peekJson(String id, String name) {
+        File target;
+        synchronized (this) { target = peek(id, Kind.CONTENTS, name); }
         return target == null ? null : read(target);
     }
 
@@ -141,7 +157,7 @@ final class BookCache {
         return false;
     }
 
-    synchronized JSONObject json(String id, String name) {
+    JSONObject json(String id, String name) {
         File target = hit(id, Kind.CONTENTS, name);
         return target == null ? null : read(target);
     }
@@ -180,7 +196,12 @@ final class BookCache {
 
     synchronized File commit(String id, Kind kind, String name, File partial, ReaderStore.Book book, long revision)
             throws IOException {
-        if (epoch != revision) throw new IOException("Cache changed during fetch");
+        if (clears.getOrDefault(new Scope(null, null), 0L) > revision
+                || clears.getOrDefault(new Scope(null, kind), 0L) > revision
+                || clears.getOrDefault(new Scope(id, null), 0L) > revision
+                || clears.getOrDefault(new Scope(id, kind), 0L) > revision) {
+            throw new IOException("Cache cleared during fetch");
+        }
         File target = file(id, kind, name);
         mkdir(target.getParentFile());
         if (!partial.renameTo(target)) throw new IOException("Cannot store cache file");
@@ -200,7 +221,7 @@ final class BookCache {
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("Cannot create cache directory");
     }
 
-    synchronized List<Entry> list() {
+    List<Entry> list() {
         List<Entry> entries = new ArrayList<>();
         for (File dir : children(root)) {
             String id = dir.getName();
@@ -228,7 +249,8 @@ final class BookCache {
 
     synchronized void prune() { sweep(null, null, cutoff(System.currentTimeMillis()), false); }
     synchronized void clear(String id, Kind kind) {
-        epoch++;
+        if (id == null && kind == null) clears.clear();
+        clears.put(new Scope(id, kind), ++epoch);
         sweep(id, kind, Long.MAX_VALUE, true);
     }
 

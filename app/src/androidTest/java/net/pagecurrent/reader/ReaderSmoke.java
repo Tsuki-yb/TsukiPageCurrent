@@ -37,8 +37,11 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -127,6 +130,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("pressure")) {
+                verifyStoragePressure(context);
+                result.putString("stream", "\nPASS pressure: storage reserve, offline resume, PNG repair and cache clear isolation\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (!scenario.isEmpty()) {
                 verifyResilience(context);
                 result.putString("stream", "\nPASS " + scenario + ": chapter gaps, stable anchors and durable offline cache\n");
@@ -336,6 +345,85 @@ public final class ReaderSmoke extends Instrumentation {
             if (document != null) context.getContentResolver().delete(document, null, null);
             if (activity != null) runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyStoragePressure(Context context) throws Exception {
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE, fixture.get("__dict__"));
+        AtomicLong available = new AtomicLong(Long.MAX_VALUE);
+        ReaderRepository repository = new ReaderRepository(context, 3, 2, 30, new StorageSpace(available::get));
+        ReaderRepository reopened = new ReaderRepository(context, 3, 2, 30);
+        var disk = Executors.newSingleThreadExecutor();
+        ReaderStore store = new ReaderStore(context);
+        store.clear("offline");
+        ReaderStore.Book book = new ReaderStore.Book("41", "空间测试", java.util.Collections.emptyList());
+        OfflineDownloads downloads = new OfflineDownloads(repository, store, disk, () -> {});
+        ReaderRepository.Media coverPage = new ReaderRepository.Media("a-41", book.id(), "https://example.test/1", 1);
+        File root = new File(context.getFilesDir(), "book-cache");
+        File written = new File(root, "41/PAGES/a-41.png");
+        repository.cache.clear("41", null);
+        repository.cache.clear("42", null);
+        try {
+            AtomicReference<File> page = new AtomicReference<>();
+            runOnMainSync(() -> repository.image(coverPage, 1, (file, error) -> page.set(file)));
+            await(() -> page.get() != null, "store initial cached page");
+            available.set(0);
+            page.set(null);
+            runOnMainSync(() -> repository.image(coverPage, 1, (file, error) -> page.set(file)));
+            await(() -> page.get() != null, "existing cache remains readable at low storage");
+            runOnMainSync(() -> {
+                downloads.active(true);
+                downloads.set(book, ReaderStore.OfflineStatus.QUEUED);
+            });
+            await(() -> offlineStatus(store) == ReaderStore.OfflineStatus.LOW_SPACE, "low-storage queue pauses");
+            verify(written.isFile() && fixture.get("body_calls").toInt() == 1, "low space discarded existing page or contacted image origin");
+            verify(!repository.inspectOffline("41").complete(), "low storage incorrectly reported a complete book");
+            try (RandomAccessFile corrupted = new RandomAccessFile(written, "rw")) {
+                corrupted.seek(64);
+                int value = corrupted.readUnsignedByte();
+                corrupted.seek(64);
+                corrupted.writeByte(value ^ 0xff);
+            }
+            available.set(Long.MAX_VALUE);
+            runOnMainSync(() -> downloads.set(book, ReaderStore.OfflineStatus.QUEUED));
+            await(() -> offlineStatus(store) == ReaderStore.OfflineStatus.READY, "retry fills missing pages and repairs corrupt PNG");
+            verify(repository.inspectOffline("41").complete() && fixture.get("body_calls").toInt() == 4,
+                    "resume did not replace only the missing and damaged pages");
+
+            long revision = repository.cache.epoch();
+            File blocked = repository.cache.temporary(".png");
+            File unrelated = repository.cache.temporary(".png");
+            try {
+                reopened.cache.clear("41", BookCache.Kind.PAGES);
+                try {
+                    repository.cache.commit("41", BookCache.Kind.PAGES, "a-41.png", blocked, book, revision);
+                    throw new AssertionError("old activity wrote after the book was cleared");
+                } catch (java.io.IOException expected) {
+                    verify(!written.exists(), "removed page returned");
+                }
+                verify(repository.cache.commit("42", BookCache.Kind.COVER, "c-42.png", unrelated, null, revision).isFile(),
+                        "a different book's write was rejected by a targeted clear");
+            } finally {
+                blocked.delete();
+                unrelated.delete();
+            }
+            long listRevision = repository.resultCache.generation();
+            reopened.resultCache.clear();
+            repository.resultCache.write("old activity", "{}", listRevision);
+            verify(repository.resultCache.read("old activity") == null, "old activity rewrote cleared search results");
+        } finally {
+            repository.cache.clear("41", null);
+            repository.cache.clear("42", null);
+            runOnMainSync(() -> { downloads.close(); repository.close(); reopened.close(); });
+            disk.shutdown();
+        }
+    }
+
+    private static ReaderStore.OfflineStatus offlineStatus(ReaderStore store) {
+        return store.offline().stream().filter(item -> item.book().id().equals("41")).findFirst()
+                .map(ReaderStore.Offline::status).orElse(null);
     }
 
     private void verifyResilience(Context context) throws Exception {

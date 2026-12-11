@@ -57,6 +57,7 @@ final class ReaderRepository {
     private final Context context;
     final BookCache cache;
     final ResultCache resultCache;
+    final StorageSpace storage;
     final PageBitmaps bitmaps = new PageBitmaps();
     private final Map<String, ReaderStore.Book> knownBooks = new ConcurrentHashMap<>();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -81,11 +82,16 @@ final class ReaderRepository {
     private volatile PyObject bridge;
 
     ReaderRepository(Context context, int limit, int autoLimit, int cacheDays) {
+        this(context, limit, autoLimit, cacheDays, new StorageSpace(context.getFilesDir()::getUsableSpace));
+    }
+
+    ReaderRepository(Context context, int limit, int autoLimit, int cacheDays, StorageSpace storage) {
         this.context = context.getApplicationContext();
-        cache = new BookCache(new File(context.getFilesDir(), "book-cache"), new File(context.getCacheDir(), "pages"), cacheDays);
-        resultCache = new ResultCache(new File(context.getCacheDir(), "result-pages"));
+        cache = BookCache.open(new File(context.getFilesDir(), "book-cache"), new File(context.getCacheDir(), "pages"), cacheDays);
+        resultCache = ResultCache.open(new File(context.getCacheDir(), "result-pages"));
         this.limit = limit;
         this.autoLimit = autoLimit;
+        this.storage = storage;
     }
 
     void setLimits(int limit, int autoLimit) { this.limit = limit; this.autoLimit = autoLimit; pump(); }
@@ -110,8 +116,9 @@ final class ReaderRepository {
                   Consumer<SearchPage> cached, BiConsumer<SearchPage, Exception> done) {
         boolean personal = query.order().equals(ReaderStore.Query.PERSONAL);
         String seeds = personal ? seeds(favorites) : "";
-        String key = page == 1 ? new JSONArray(java.util.Arrays.asList(query.text(), query.mode(), query.order(), query.period(), seeds)).toString() : null;
-        return result(0, key, force, cached, () -> personal
+        String queryKey = new JSONArray(java.util.Arrays.asList(query.text(), query.mode(), query.order(), query.period(), seeds)).toString();
+        String key = page == 1 ? queryKey : page + ":" + queryKey;
+        return result(0, key, force, page == 1 ? cached : null, () -> personal
                 ? bridge().callAttr("recommend", seeds, page, true).toString()
                 : bridge().callAttr("search", query.text(), query.mode(), query.order(), query.period(), page).toString(), done);
     }
@@ -132,7 +139,6 @@ final class ReaderRepository {
 
     private Ticket result(int priority, String key, boolean force, Consumer<SearchPage> cached,
                           Callable<String> fetch, BiConsumer<SearchPage, Exception> done) {
-        if (key == null) return submit(priority, () -> parseSearch(fetch.call()), done);
         Deferred request = new Deferred();
         disk.execute(() -> {
             ResultCache.Snapshot snapshot = resultCache.read(key);
@@ -182,25 +188,25 @@ final class ReaderRepository {
 
     Ticket albumIndex(String id, boolean refresh, int priority, BiConsumer<Plan, Exception> done) {
         return submit(priority, () -> {
-            if (refresh) cache.clear(id, BookCache.Kind.CONTENTS);
             long revision = cache.epoch();
-            JSONObject json = cache.json(id, "index.json");
+            JSONObject json = refresh ? null : cache.json(id, "index.json");
             if (json != null) {
                 try {
-                    Plan cached = parsePlan(json);
+                    Plan cached = parsePlan(id, json);
                     if (!cached.parts().isEmpty()) return cached;
                 } catch (Exception ignored) {}
             }
             json = new JSONObject(bridge().callAttr("album_index", id, refresh).toString());
-            Plan result = parsePlan(json);
+            Plan result = parsePlan(id, json);
             noteBook(result.book());
             if (!result.parts().isEmpty()) cache.saveJson(id, "index.json", json, result.book(), revision);
             return result;
         }, done);
     }
 
-    private static Plan parsePlan(JSONObject json) throws Exception {
+    private static Plan parsePlan(String id, JSONObject json) throws Exception {
         ReaderStore.Book book = ReaderStore.Book.read(json.getJSONObject("book"));
+        if (!id.equals(book.id())) throw new IOException("Catalogue returned another work");
         String author = json.optString("author", book.author());
         if (book.author().isEmpty() && !author.isEmpty()) book = new ReaderStore.Book(book.id(), book.title(), book.tags(), author);
         return new Plan(book, author, ReaderStore.strings(json.getJSONArray("parts")));
@@ -251,7 +257,7 @@ final class ReaderRepository {
         int total = 0;
         boolean complete = true;
         try {
-            Plan plan = parsePlan(cache.peekJson(id, "index.json"));
+            Plan plan = parsePlan(id, cache.peekJson(id, "index.json"));
             for (int index = 0; index < plan.parts().size(); index++) {
                 String chapterId = plan.parts().get(index);
                 JSONObject manifest = cache.peekJson(id, chapterId + ".json");
@@ -278,10 +284,8 @@ final class ReaderRepository {
         }
         Subscription subscription = new Subscription(key, flight, priority, done);
         flight.listeners.add(subscription);
-        if (fresh) {
-            if (priority < 4) findLocalImage(key, flight, media, kind);
-            else fetchImage(key, flight, media, kind);
-        } else subscription.promote(priority);
+        if (fresh) findLocalImage(key, flight, media, kind);
+        else subscription.promote(priority);
         return subscription;
     }
 
@@ -336,6 +340,7 @@ final class ReaderRepository {
         long revision = cache.epoch();
         File target = cache.image(media.albumId(), kind, name);
         if (target != null) return new StagedImage(target, null, 0, revision);
+        storage.requireForNewFile();
         File source = cache.temporary(".download");
         boolean retained = false;
         try {
@@ -358,6 +363,7 @@ final class ReaderRepository {
 
     private File restoreImage(StagedImage staged, Media media, BookCache.Kind kind) throws IOException {
         String name = media.key() + ".png";
+        storage.requireForNewFile();
         File partial = cache.temporary(".png");
         try {
             bridge().callAttr("decode_image", staged.file().getAbsolutePath(), staged.url(), staged.scramble(),

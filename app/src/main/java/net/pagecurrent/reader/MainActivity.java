@@ -138,6 +138,7 @@ public final class MainActivity extends Activity {
     private int loadedPages;
     private int failedPages;
     private int preloadNext;
+    private boolean preloadLowSpace;
     private boolean readerChrome = true;
     private boolean preloadWhole;
     private String cacheFilter = "";
@@ -570,6 +571,7 @@ public final class MainActivity extends Activity {
                 case QUEUED -> label.setText(progress.isEmpty() ? "等待下载 · 点此管理" : progress);
                 case PAUSED -> label.setText("已暂停 · 点此继续");
                 case FAILED -> label.setText("下载未完成 · 点此重试");
+                case LOW_SPACE -> label.setText("存储空间不足 · 点此管理");
                 case READY -> {
                     if (label.getTag() != null) continue;
                     Object check = new Object();
@@ -600,13 +602,18 @@ public final class MainActivity extends Activity {
         } else {
             boolean queued = entry.status() == ReaderStore.OfflineStatus.QUEUED;
             String action = queued ? "暂停" : entry.status() == ReaderStore.OfflineStatus.READY ? "校验并补齐" : "继续下载";
-            dialog.setMessage("离线作品会保留，正文或目录可在缓存管理中清理。")
-                    .setPositiveButton(action, (ignored, which) -> offline.set(book,
-                            queued ? ReaderStore.OfflineStatus.PAUSED : ReaderStore.OfflineStatus.QUEUED))
-                    .setNeutralButton("移出离线书架", (ignored, which) -> {
-                        offline.set(book, null);
-                        if (screen.equals("library")) library();
-                    });
+            dialog.setPositiveButton(action, (ignored, which) -> offline.set(book,
+                    queued ? ReaderStore.OfflineStatus.PAUSED : ReaderStore.OfflineStatus.QUEUED));
+            if (entry.status() == ReaderStore.OfflineStatus.LOW_SPACE) {
+                dialog.setMessage("腾出存储空间后可以续传，已缓存内容会保留。")
+                        .setNeutralButton("缓存管理", (ignored, which) -> openCacheManager());
+            } else {
+                dialog.setMessage("离线作品会保留，正文或目录可在缓存管理中清理。")
+                        .setNeutralButton("移出离线书架", (ignored, which) -> {
+                            offline.set(book, null);
+                            if (screen.equals("library")) library();
+                        });
+            }
         }
         dialog.show();
     }
@@ -704,6 +711,11 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("关闭", null).show();
     }
 
+    private void openCacheManager() {
+        if (screen.equals("reader")) exitReader();
+        cacheManager();
+    }
+
     private void cacheManager() {
         reset("cache");
         LinearLayout column = panelScroll();
@@ -728,12 +740,14 @@ public final class MainActivity extends Activity {
         column.addView(entries);
         cacheWork.execute(() -> {
             List<BookCache.Entry> loaded = repo.cache.list();
+            long available = repo.storage.availableBytes();
             ui.post(() -> {
                 if (isDestroyed() || !screen.equals("cache") || !column.isAttachedToWindow()) return;
                 snapshot.addAll(loaded);
                 long bytes = 0;
                 for (BookCache.Entry item : loaded) bytes += item.total();
-                summary.setText(loaded.size() + " 部作品  ·  " + Formatter.formatFileSize(this, bytes));
+                summary.setText(loaded.size() + " 部作品  ·  " + Formatter.formatFileSize(this, bytes)
+                        + "\n设备可用空间  " + Formatter.formatFileSize(this, available));
                 renderCache(entries, snapshot, cacheFilter);
             });
         });
@@ -777,6 +791,7 @@ public final class MainActivity extends Activity {
         cacheChanging = true;
         offline.beforeClear(id, kind);
         cacheWork.execute(() -> {
+            store.flushOffline();
             repo.cache.clear(id, kind);
             if (id == null && kind == null) repo.resultCache.clear();
             repo.bitmaps.clear();
@@ -802,6 +817,7 @@ public final class MainActivity extends Activity {
         offlinePages.clear();
         queuedPages.clear();
         preloadNext = 0;
+        preloadLowSpace = false;
         album = null;
         hideKeyboard(root);
         repo.noteBook(book);
@@ -926,12 +942,19 @@ public final class MainActivity extends Activity {
 
     private void queueOfflinePages() {
         ReaderRepository.Album value = album;
-        while (preloadWhole && offlinePages.size() < 4 && preloadNext < value.pages().size()) {
+        while (preloadWhole && !preloadLowSpace && offlinePages.size() < 4 && preloadNext < value.pages().size()) {
             ReaderRepository.Media media = value.pages().get(preloadNext++).media();
             if (!queuedPages.add(media.key())) continue;
             offlinePages.put(media.key(), repo.image(media, 22, (file, error) -> {
                 if (album != value) return;
                 offlinePages.remove(media.key());
+                if (StorageSpace.isFull(error)) {
+                    preloadLowSpace = true;
+                    offlinePages.values().forEach(ReaderRepository.Ticket::cancel);
+                    offlinePages.clear();
+                    updatePreload();
+                    return;
+                }
                 if (error == null) loadedPages++; else failedPages++;
                 updatePreload();
                 queueOfflinePages();
@@ -1120,7 +1143,8 @@ public final class MainActivity extends Activity {
 
     private void updatePreload() {
         int total = album.pages().size();
-        if (!retrying.isEmpty()) preloadStatus.setText("正在重试 " + retrying.size() + " 章…");
+        if (preloadLowSpace) preloadStatus.setText("存储空间不足 · 全册缓存已暂停");
+        else if (!retrying.isEmpty()) preloadStatus.setText("正在重试 " + retrying.size() + " 章…");
         else if (!missing.isEmpty()) preloadStatus.setText(missing.size() + " 章加载失败 · 可继续阅读，点此重试");
         else if (chapterCursor < plan.parts().size()) preloadStatus.setText("章节加载中 · " + chaptersReady + " / " + plan.parts().size());
         else if (!preloadWhole) preloadStatus.setText("目录已就绪 · 点此缓存全册");
@@ -1131,15 +1155,16 @@ public final class MainActivity extends Activity {
     }
 
     private void readerCacheActions() {
+        if (preloadLowSpace) {
+            new AlertDialog.Builder(this).setTitle("存储空间不足")
+                    .setMessage("已缓存的内容会保留。腾出空间后可以继续缓存全册。")
+                    .setNegativeButton("缓存管理", (dialog, which) -> openCacheManager())
+                    .setPositiveButton("继续缓存", (dialog, which) -> restartPreload()).show();
+            return;
+        }
         if (!missing.isEmpty()) { retryChapters(); return; }
         if (!preloadWhole || (failedPages > 0 && loadedPages + failedPages == album.pages().size())) {
-            preloadWhole = true;
-            offlinePages.clear();
-            queuedPages.clear();
-            preloadNext = 0;
-            loadedPages = 0; failedPages = 0;
-            queueOfflinePages();
-            updatePreload();
+            restartPreload();
         } else if (loadedPages < album.pages().size()) {
             confirm("停止全册预加载？", "已缓存的内容会保留，仍可继续阅读。", () -> {
                 offlinePages.values().forEach(ReaderRepository.Ticket::cancel);
@@ -1148,6 +1173,17 @@ public final class MainActivity extends Activity {
                 updatePreload();
             });
         }
+    }
+
+    private void restartPreload() {
+        preloadWhole = true;
+        preloadLowSpace = false;
+        queuedPages.clear();
+        preloadNext = 0;
+        loadedPages = 0;
+        failedPages = 0;
+        queueOfflinePages();
+        updatePreload();
     }
 
     private void toggleChrome() {
@@ -1241,20 +1277,38 @@ public final class MainActivity extends Activity {
     }
 
     private void exportPdf() {
-        if (pdf.ready()) { selectPdfDestination(); return; }
-        if (pdf.busy()) { toast(pdf.status()); return; }
-        if (plan == null || !missing.isEmpty() || chapterCursor < plan.parts().size()) {
-            toast(missing.isEmpty() ? "请等待全册目录加载完成" : "请先重试加载失败的章节");
+        if (album == null) return;
+        boolean own = pdf.belongsTo(album.book().id());
+        if (pdf.ready()) {
+            if (own) selectPdfDestination();
+            else new AlertDialog.Builder(this).setTitle("上一份 PDF 等待保存").setMessage(pdf.filename())
+                    .setNeutralButton("保存上一份", (dialog, which) -> selectPdfDestination())
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("生成当前作品", (dialog, which) -> {
+                        if (pdfPreflight()) { pdf.discardReady(); pdf.start(album); }
+                    }).show();
             return;
         }
-        if (album != null) pdf.start(album);
+        if (pdf.busy()) { toast(own ? pdf.status() : "正在处理 " + pdf.filename()); return; }
+        if (pdfPreflight()) pdf.start(album);
+    }
+
+    private boolean pdfPreflight() {
+        if (album == null) return false;
+        if (plan == null || !missing.isEmpty() || chapterCursor < plan.parts().size()) {
+            toast(missing.isEmpty() ? "请等待全册目录加载完成" : "请先重试加载失败的章节");
+            return false;
+        }
+        return true;
     }
 
     private void exportChanged() {
+        boolean own = album != null && pdf.belongsTo(album.book().id());
         if (exportButton != null && screen.equals("reader")) {
-            exportButton.setText(pdf.ready() ? "选择位置" : pdf.busy() ? pdf.status() : "保存 PDF");
+            if (pdf.ready()) exportButton.setText(own ? "选择位置" : "上次 PDF");
+            else exportButton.setText(pdf.busy() ? (own ? pdf.status() : "PDF 进行中") : "保存 PDF");
         }
-        if (pdf.ready() && screen.equals("reader") && hasWindowFocus() && !pdf.asked()) selectPdfDestination();
+        if (own && pdf.ready() && screen.equals("reader") && hasWindowFocus() && !pdf.asked()) selectPdfDestination();
     }
 
     private void selectPdfDestination() {

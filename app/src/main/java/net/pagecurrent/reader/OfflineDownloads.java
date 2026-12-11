@@ -101,6 +101,7 @@ final class OfflineDownloads {
         int part;
         int next;
         int cached;
+        boolean repaired;
 
         Task(ReaderStore.Book book) { this.book = book; }
 
@@ -108,7 +109,7 @@ final class OfflineDownloads {
             repo.noteBook(book);
             metadata = repo.albumIndex(book.id(), false, 18, (value, error) -> {
                 if (running != this) return;
-                if (error != null || value.parts().isEmpty()) { finish(false); return; }
+                if (error != null || value.parts().isEmpty()) { fail(error); return; }
                 plan = value;
                 chapter();
             });
@@ -118,13 +119,22 @@ final class OfflineDownloads {
             if (part >= plan.parts().size()) {
                 disk.execute(() -> {
                     ReaderRepository.OfflineState state = repo.inspectOffline(book.id());
-                    ui.post(() -> { if (running == this) finish(state.complete()); });
+                    ui.post(() -> {
+                        if (running != this) return;
+                        if (state.complete()) set(book, ReaderStore.OfflineStatus.READY);
+                        else if (!repaired && state.cached() < state.total()) {
+                            repaired = true;
+                            part = 0;
+                            cached = 0;
+                            chapter();
+                        } else fail(null);
+                    });
                 });
                 return;
             }
             metadata = repo.chapter(book.id(), plan.parts().get(part), 18, (value, error) -> {
                 if (running != this) return;
-                if (error != null || value.pages().isEmpty()) { finish(false); return; }
+                if (error != null || value.pages().isEmpty()) { fail(error); return; }
                 pages = value.pages();
                 next = 0;
                 fill();
@@ -138,7 +148,7 @@ final class OfflineDownloads {
                 images.put(index, repo.image(media, 22, (file, error) -> {
                     if (running != this) return;
                     images.remove(index);
-                    if (error != null) { finish(false); return; }
+                    if (error != null) { fail(error); return; }
                     cached++;
                     if (next == pages.size() && images.isEmpty()) { part++; changed.run(); chapter(); }
                     else fill();
@@ -146,8 +156,8 @@ final class OfflineDownloads {
             }
         }
 
-        void finish(boolean success) {
-            set(book, success ? ReaderStore.OfflineStatus.READY : ReaderStore.OfflineStatus.FAILED);
+        void fail(Exception error) {
+            set(book, StorageSpace.isFull(error) ? ReaderStore.OfflineStatus.LOW_SPACE : ReaderStore.OfflineStatus.FAILED);
         }
 
         void cancel() {

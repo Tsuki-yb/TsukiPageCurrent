@@ -6,10 +6,18 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 final class ResultCache {
+    private static final Map<File, ResultCache> OPEN_CACHES = new HashMap<>();
+
+    static synchronized ResultCache open(File directory) {
+        return OPEN_CACHES.computeIfAbsent(directory, ResultCache::new);
+    }
+
     record Snapshot(String json, boolean fresh) {}
     private static final long FRESH_MS = TimeUnit.MINUTES.toMillis(2);
     private static final long RETAIN_MS = TimeUnit.DAYS.toMillis(7);

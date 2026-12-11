@@ -47,7 +47,7 @@ final class PageStrip extends RecyclerView {
     private final Map<Integer, ReaderRepository.Ticket> requests = new HashMap<>();
     private final LruCache<Integer, File> ready = new LruCache<>(256);
     private final Map<Integer, Float> ratios = new HashMap<>();
-    private final Set<Integer> failed = new HashSet<>();
+    private final Map<Integer, String> failed = new HashMap<>();
     private final Set<Integer> repaired = new HashSet<>();
     private final Adapter<ViewHolder> tiles;
     private final Runnable windowChanged;
@@ -192,24 +192,25 @@ final class PageStrip extends RecyclerView {
         if (showImages && first >= 0 && last >= first) {
             int end = Math.min(source.size() - 1, last + ahead);
             for (int position : new HashSet<>(requests.keySet())) {
-                if (position < Math.max(0, first - columns * 2) || position > end) requests.remove(position).cancel();
+                if (position < first || position > end) requests.remove(position).cancel();
             }
-            failed.removeIf(position -> position < first || position > end);
+            failed.keySet().removeIf(position -> position < first || position > end);
             for (int position = first; position <= end; position++) request(position, position <= last ? 1 : 4);
         }
         windowChanged.run();
     }
 
     private void request(int position, int priority) {
-        if (ready.get(position) != null || failed.contains(position) || repo.bitmaps.get(imageKey(position)) != null) return;
+        if (ready.get(position) != null || failed.containsKey(position) || repo.bitmaps.get(imageKey(position)) != null) return;
         if (requests.containsKey(position)) { requests.get(position).promote(priority); return; }
         Tile tile = source.tile(position);
         requests.put(position, repo.image(tile.media(), priority, (file, error) -> {
             requests.remove(position);
             if (disposed) return;
-            if (error == null) ready.put(position, file); else failed.add(position);
+            if (error == null) ready.put(position, file);
+            else failed.put(position, StorageSpace.isFull(error) ? "存储空间不足 · 腾出空间后点此重试" : "图片加载失败 · 点此重试");
             View child = layout.findViewByPosition(position);
-            if (child != null) ((Holder) getChildViewHolder(child)).paint(position);
+            if (child != null && getChildViewHolder(child) instanceof Holder holder) holder.paint(position);
             else if (error == null && position <= last() + Math.min(ahead, browse ? columns : 2)) {
                 repo.bitmaps.prepare(imageKey(position), file);
             }
@@ -283,7 +284,7 @@ final class PageStrip extends RecyclerView {
             root.setOnClickListener(view -> { if (bound != NO_POSITION) click.accept(bound); });
             textOverlay.setOnClickListener(view -> root.performClick());
             placeholder.setOnClickListener(view -> {
-                if (bound != NO_POSITION && failed.remove(bound)) { repaired.remove(bound); paint(bound); request(bound, 1); }
+                if (bound != NO_POSITION && failed.remove(bound) != null) { repaired.remove(bound); paint(bound); request(bound, 1); }
                 else if (bound != NO_POSITION) click.accept(bound);
             });
         }
@@ -317,7 +318,7 @@ final class PageStrip extends RecyclerView {
             if (file == null) {
                 if (art.getDrawable() != null) return;
                 placeholder.setVisibility(VISIBLE);
-                placeholder.setText(failed.contains(position) ? "图片加载失败 · 点此重试" : source.tile(position).label());
+                placeholder.setText(failed.getOrDefault(position, source.tile(position).label()));
                 return;
             }
             decoding = key;
@@ -330,9 +331,10 @@ final class PageStrip extends RecyclerView {
                     if (bitmap != null) showBitmap(position, bitmap);
                     else {
                         ready.remove(position);
-                        failed.add(position);
+                        failed.put(position, "图片加载失败 · 点此重试");
                         repo.invalidateImage(media, file, () -> {
-                            if (disposed || bound != position || revision != serial || !repaired.add(position) || !failed.remove(position)) return;
+                            if (disposed || bound != position || revision != serial || !repaired.add(position)
+                                    || failed.remove(position) == null) return;
                             request(position, 1);
                         });
                         paint(position);

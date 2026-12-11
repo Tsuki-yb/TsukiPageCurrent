@@ -25,6 +25,7 @@ final class PdfExport {
     private final Runnable changed;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private File staged;
+    private String bookId = "";
     private String name = "漫画.pdf";
     private String status = "生成 PDF";
     private boolean generating;
@@ -47,9 +48,11 @@ final class PdfExport {
     boolean picking() { return picking; }
     String status() { return status; }
     String filename() { return name; }
+    boolean belongsTo(String id) { return bookId.equals(id); }
 
     void start(ReaderRepository.Album album) {
         if (busy() || ready()) return;
+        bookId = album.book().id();
         generating = true;
         asked = false;
         status = "生成 PDF";
@@ -64,12 +67,14 @@ final class PdfExport {
     private void render(ReaderRepository.Album album) {
         File temporary = null;
         try {
+            repo.storage.requireForNewFile();
             temporary = File.createTempFile("export-", ".pdf", activity.getCacheDir());
             try (OutputStream output = new BufferedOutputStream(new FileOutputStream(temporary))) {
                 int total = album.pages().size();
                 PdfWriter pdf = new PdfWriter(output, total);
                 for (int index = 0; index < total; index++) {
                     if (closed) throw new IOException("Export closed");
+                    repo.storage.requireForNewFile();
                     ReaderRepository.Media page = album.pages().get(index).media();
                     File image = awaitImage(page);
                     if (!repo.cache.hasImage(page.albumId(), page.key() + ".png")) {
@@ -104,7 +109,8 @@ final class PdfExport {
             ui.post(() -> {
                 if (closed) return;
                 generating = false;
-                activity.toast("PDF 生成失败 · 请检查图片加载与可用空间");
+                activity.toast(StorageSpace.isFull(error) ? "存储空间不足 · 请腾出空间后再导出 PDF"
+                        : "PDF 生成失败 · 请检查图片加载与可用空间");
                 changed.run();
             });
         }
@@ -136,6 +142,15 @@ final class PdfExport {
 
     void beginPicker() { picking = true; asked = true; }
 
+    void discardReady() {
+        if (busy() || !ready()) return;
+        File old = staged;
+        staged = null;
+        persisted = false;
+        worker.execute(old::delete);
+        changed.run();
+    }
+
     void endPicker(Uri target) {
         picking = false;
         if (target == null || staged == null) { changed.run(); return; }
@@ -144,7 +159,7 @@ final class PdfExport {
         File source = staged;
         changed.run();
         worker.execute(() -> {
-            boolean success = false;
+            String failure = null;
             try (FileInputStream input = new FileInputStream(source);
                  OutputStream output = activity.getContentResolver().openOutputStream(target, "w")) {
                 if (output == null) throw new IOException("No output stream");
@@ -152,19 +167,20 @@ final class PdfExport {
                 int size;
                 while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
                 output.flush();
-                success = true;
             } catch (Exception error) {
-                success = false;
+                failure = StorageSpace.isFull(error) ? "目标存储空间不足 · PDF 可重新选择位置"
+                        : "保存失败 · 请尝试其他文件夹";
                 try { DocumentsContract.deleteDocument(activity.getContentResolver(), target); }
                 catch (Exception ignored) {}
             }
-            boolean saved = success;
+            String problem = failure;
+            boolean saved = problem == null;
             if (saved) source.delete();
             ui.post(() -> {
                 copying = false;
                 if (saved) staged = null;
                 if (closed) return;
-                activity.toast(saved ? "PDF 已保存" : "保存失败 · 请尝试其他文件夹");
+                activity.toast(saved ? "PDF 已保存" : problem);
                 changed.run();
             });
         });
@@ -174,6 +190,7 @@ final class PdfExport {
         if (staged == null || copying) return;
         state.putString("pdf_file", staged.getName());
         state.putString("pdf_name", name);
+        state.putString("pdf_book", bookId);
         state.putBoolean("pdf_picking", picking);
         persisted = true;
     }
@@ -185,6 +202,7 @@ final class PdfExport {
         if (!candidate.isFile()) return;
         staged = candidate;
         name = state.getString("pdf_name", "漫画.pdf");
+        bookId = state.getString("pdf_book", "");
         picking = state.getBoolean("pdf_picking");
         asked = true;
     }
