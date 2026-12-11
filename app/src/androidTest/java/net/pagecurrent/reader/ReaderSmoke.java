@@ -176,7 +176,7 @@ public final class ReaderSmoke extends Instrumentation {
             }
             if (liveAlbum != null) {
                 verifyLive(context);
-                result.putString("stream", "\nPASS LIVE: recommendations (likes, latest, weekly views), first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
+                result.putString("stream", "\nPASS LIVE: rankings, personalized recommendations, related covers, first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
                 finish(Activity.RESULT_OK, result);
                 return;
             }
@@ -1007,6 +1007,7 @@ public final class ReaderSmoke extends Instrumentation {
         store.columns(1);
         store.readerAhead(-1);
         store.recommendation(ReaderStore.Query.HOME);
+        store.clear("favorites");
         store.clear("offline");
         new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
         File root = new File(context.getFilesDir(), "book-cache");
@@ -1059,6 +1060,23 @@ public final class ReaderSmoke extends Instrumentation {
             addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(destination)), true);
             click(activity, exact("保存 PDF"), false);
             await(() -> validPdf(context, destination, livePages, false), 1200, "real pages PDF validated");
+            runOnMainSync(() -> {
+                PageStrip pages = (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
+                pages.jump(livePages, 0);
+            });
+            await(() -> locate(activity, view -> view instanceof ImageView image
+                    && image.getContentDescription() != null
+                    && image.getContentDescription().toString().startsWith("首图 · JM ")
+                    && !("首图 · JM " + liveAlbum).contentEquals(image.getContentDescription())
+                    && image.getDrawable() instanceof BitmapDrawable) != null, 1600, "live related cover");
+
+            click(activity, exact("‹"), false);
+            typeFilter(activity, "名称、标签或 JM ID", "");
+            click(activity, exact("搜索"), false);
+            click(activity, exact("最多浏览"), false);
+            selectDialogItem("为你推荐");
+            await(() -> firstResult(activity) != null && locate(activity, exact("根据你的收藏")) != null,
+                    1600, "live personalized home recommendations");
         } finally {
             runOnMainSync(activity::finish);
             if (document != null) context.getContentResolver().delete(document, null, null);
