@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">@string/brand_chinese</string>
+    <string name="brand_chinese" translatable="false">月流</string>
+    <string name="brand_full_name" translatable="false">TPC（TsukiPageCurrent）</string>
+    <string name="brand_wordmark" translatable="false">TPC  /  01</string>
+    <string name="about_title" translatable="false">关于月流</string>
+    <string name="about_summary" translatable="false">%1$s · MIT 开源 · 点击查看许可与免责声明</string>
+    <string name="welcome_age" translatable="false">本应用连接第三方漫画来源，可能出现成人内容。仅限年满 18 岁且当地法律允许的用户使用。搜索记录、阅读进度和收藏只保存在此设备。</string>
+    <string name="license_title" translatable="false">MIT 许可与免责声明</string>
+    <string name="license_notice" translatable="false">月流的项目代码以 MIT 许可发布；第三方库遵循各自的许可，漫画内容不在项目的 MIT 授权范围内。月流与第三方漫画来源无隶属关系。软件按现状提供，不作任何明示或默示担保；完整授权与责任条款见 MIT 许可。请仅访问、缓存或导出您有权使用的内容。</string>
+    <string name="license_unavailable" translatable="false">无法读取安装包中的 MIT 全文。请参阅项目的 LICENSE 文件。</string>
+    <string name="welcome_accept" translatable="false">我已年满 18 岁，已阅读并继续</string>
+</resources>

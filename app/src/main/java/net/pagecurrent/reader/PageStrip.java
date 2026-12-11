@@ -1,0 +1,335 @@
+package net.pagecurrent.reader;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import java.io.File;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.function.IntConsumer;
+
+final class PageStrip extends RecyclerView {
+    record Tile(String title, String detail, String label, ReaderRepository.Media media) {}
+    interface Source { int size(); Tile tile(int position); }
+
+    private final ReaderRepository repo;
+    private final Executor decoder;
+    private final Source source;
+    private final boolean browse;
+    private final boolean showImages;
+    private final int columns;
+    private final int ahead;
+    private final IntConsumer click;
+    private final LinearLayoutManager layout;
+    private final Map<Integer, ReaderRepository.Ticket> requests = new HashMap<>();
+    private final LruCache<Integer, File> ready = new LruCache<>(256);
+    private final Map<Integer, Float> ratios = new HashMap<>();
+    private final Set<Integer> failed = new HashSet<>();
+    private final Adapter<ViewHolder> tiles;
+    private final Runnable windowChanged;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean disposed;
+    private boolean scrolledForward;
+    private View footer;
+    private int knownWidth;
+
+    PageStrip(Context context, ReaderRepository repo, Executor decoder, Source source, boolean browse,
+              boolean showImages, int columns, int ahead, IntConsumer click, Runnable windowChanged) {
+        super(context);
+        this.repo = repo;
+        this.decoder = decoder;
+        this.source = source;
+        this.browse = browse;
+        this.showImages = showImages;
+        this.columns = columns;
+        this.ahead = ahead;
+        this.click = click;
+        this.windowChanged = windowChanged;
+        layout = columns == 1 ? new LinearLayoutManager(context) : new GridLayoutManager(context, columns);
+        layout.setItemPrefetchEnabled(false);
+        setLayoutManager(layout);
+        setItemAnimator(null);
+        setItemViewCacheSize(3);
+        setOverScrollMode(OVER_SCROLL_NEVER);
+        setBackgroundColor(browse ? MainActivity.BG : Color.BLACK);
+        tiles = new Adapter<>() {
+            @NonNull @Override public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
+                if (type == 1) {
+                    FrameLayout frame = new FrameLayout(getContext());
+                    frame.setLayoutParams(new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                    return new ViewHolder(frame) {};
+                }
+                return new Holder();
+            }
+            @Override public int getItemViewType(int position) { return position == source.size() ? 1 : 0; }
+            @Override public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+                if (holder instanceof Holder artwork) artwork.bind(position);
+                else if (footer != null && footer.getParent() != holder.itemView) {
+                    if (footer.getParent() instanceof ViewGroup previous) previous.removeView(footer);
+                    ((FrameLayout) holder.itemView).addView(footer,
+                            new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                }
+            }
+            @Override public int getItemCount() { return source.size() + (footer == null ? 0 : 1); }
+            @Override public void onViewAttachedToWindow(@NonNull ViewHolder holder) {
+                if (holder instanceof Holder artwork && artwork.bound != NO_POSITION) artwork.paint(artwork.bound);
+            }
+            @Override public void onViewRecycled(@NonNull ViewHolder holder) {
+                if (holder instanceof Holder artwork) artwork.recycle();
+            }
+        };
+        setAdapter(tiles);
+        addOnScrollListener(new OnScrollListener() {
+            @Override public void onScrolled(@NonNull RecyclerView list, int dx, int dy) {
+                if (dy > 0 && getScrollState() != SCROLL_STATE_IDLE) scrolledForward = true;
+                scheduleWindow();
+            }
+        });
+        addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            if (knownWidth != 0 && width != knownWidth) post(() -> { if (!disposed) tiles.notifyDataSetChanged(); });
+            knownWidth = width;
+            scheduleWindow();
+        });
+    }
+
+    private final Runnable sync = this::synchronizeWindow;
+
+    private void scheduleWindow() { removeCallbacks(sync); if (!disposed) post(sync); }
+    int first() { return layout.findFirstVisibleItemPosition(); }
+    int last() { return layout.findLastVisibleItemPosition(); }
+    void setFooter(View view) {
+        if (footer != null) return;
+        footer = view;
+        tiles.notifyItemInserted(source.size());
+        scheduleWindow();
+    }
+    boolean consumeForwardScroll() {
+        boolean changed = scrolledForward;
+        scrolledForward = false;
+        return changed;
+    }
+    int offset() { View view = layout.findViewByPosition(first()); return view == null ? 0 : view.getTop(); }
+    void jump(int position, int offset) { layout.scrollToPositionWithOffset(position, offset); scheduleWindow(); }
+
+    void appended(int from, int count) {
+        if (count > 0) tiles.notifyItemRangeInserted(from, count);
+        scheduleWindow();
+    }
+
+    void replaced() {
+        requests.values().forEach(ReaderRepository.Ticket::cancel);
+        requests.clear();
+        ready.evictAll();
+        ratios.clear();
+        failed.clear();
+        tiles.notifyDataSetChanged();
+        scheduleWindow();
+    }
+
+    private void synchronizeWindow() {
+        if (disposed) return;
+        int first = first();
+        int last = last();
+        if (showImages && first >= 0 && last >= first) {
+            int end = Math.min(source.size() - 1, last + ahead);
+            for (int position : new HashSet<>(requests.keySet())) {
+                if (position < Math.max(0, first - columns * 2) || position > end) requests.remove(position).cancel();
+            }
+            failed.removeIf(position -> position < first || position > end);
+            for (int position = first; position <= end; position++) request(position, position <= last ? 1 : 4);
+        }
+        windowChanged.run();
+    }
+
+    private void request(int position, int priority) {
+        if (ready.get(position) != null || failed.contains(position) || repo.bitmaps.get(imageKey(position)) != null) return;
+        if (requests.containsKey(position)) { requests.get(position).promote(priority); return; }
+        Tile tile = source.tile(position);
+        requests.put(position, repo.image(tile.media(), priority, (file, error) -> {
+            requests.remove(position);
+            if (disposed) return;
+            if (error == null) ready.put(position, file); else failed.add(position);
+            View child = layout.findViewByPosition(position);
+            if (child != null) ((Holder) getChildViewHolder(child)).paint(position);
+            else if (error == null && position <= last() + Math.min(ahead, browse ? columns : 2)) {
+                repo.bitmaps.prepare(imageKey(position), file);
+            }
+        }));
+    }
+
+    private PageBitmaps.Key imageKey(int position) {
+        int width = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        return PageBitmaps.key(source.tile(position).media(), width / columns, browse ? 1600 : 4096);
+    }
+
+    void dispose() {
+        disposed = true;
+        removeCallbacks(sync);
+        requests.values().forEach(ReaderRepository.Ticket::cancel);
+        requests.clear();
+        ready.evictAll();
+        ratios.clear();
+        setAdapter(null);
+    }
+
+    private final class Holder extends ViewHolder {
+        final FrameLayout root;
+        final Artwork art;
+        final TextView caption;
+        final TextView details;
+        final LinearLayout textOverlay;
+        final TextView placeholder;
+        int revision;
+        int bound = NO_POSITION;
+        ReaderRepository.Media media;
+        PageBitmaps.Key decoding;
+
+        Holder() {
+            super(new FrameLayout(getContext()));
+            root = (FrameLayout) itemView;
+            root.setLayoutParams(new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            art = new Artwork(getContext());
+            art.setScaleType(browse ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.FIT_XY);
+            root.addView(art, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            caption = new TextView(getContext());
+            caption.setTextColor(Color.WHITE);
+            caption.setTextSize(columns == 1 ? 17 : 14);
+            caption.setMaxLines(2);
+            caption.setEllipsize(TextUtils.TruncateAt.END);
+            caption.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            details = new TextView(getContext());
+            details.setTextColor(0xffe1e8f3);
+            details.setTextSize(columns == 1 ? 12 : 11);
+            details.setMaxLines(1);
+            details.setEllipsize(TextUtils.TruncateAt.END);
+            textOverlay = new LinearLayout(getContext());
+            textOverlay.setOrientation(LinearLayout.VERTICAL);
+            textOverlay.addView(caption);
+            textOverlay.addView(details);
+            int inset = columns == 1 ? 18 : 8;
+            textOverlay.setPadding(dp(inset), dp(showImages ? 20 : 6), dp(inset), dp(9));
+            textOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x00000000, 0xcc101318, 0xf5101318}));
+            FrameLayout.LayoutParams captionParams = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+            root.addView(textOverlay, captionParams);
+            placeholder = new TextView(getContext());
+            placeholder.setTextSize(13);
+            placeholder.setTextColor(MainActivity.MUTED);
+            placeholder.setGravity(Gravity.CENTER);
+            placeholder.setPadding(dp(14), dp(10), dp(14), dp(10));
+            root.addView(placeholder, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+            root.setOnClickListener(view -> { if (bound != NO_POSITION) click.accept(bound); });
+            textOverlay.setOnClickListener(view -> root.performClick());
+            placeholder.setOnClickListener(view -> {
+                if (bound != NO_POSITION && failed.remove(bound)) { paint(bound); request(bound, 1); }
+                else if (bound != NO_POSITION) click.accept(bound);
+            });
+        }
+
+        void bind(int position) {
+            Tile tile = source.tile(position);
+            if (bound != position || !tile.media().equals(media)) recycle();
+            bound = position;
+            media = tile.media();
+            art.aspect = ratios.getOrDefault(position, ReaderRepository.COVER_ASPECT);
+            textOverlay.setVisibility(browse ? VISIBLE : GONE);
+            caption.setText(tile.title());
+            details.setText(tile.detail());
+            details.setVisibility(tile.detail().isEmpty() ? GONE : VISIBLE);
+            root.setContentDescription(browse ? tile.title() + " " + tile.detail() : tile.label());
+            root.setBackgroundColor(browse ? (position % 2 == 0 ? 0xff202631 : 0xff252b37) : Color.BLACK);
+            paint(position);
+        }
+
+        void paint(int position) {
+            if (bound != position || disposed) return;
+            if (!showImages) { placeholder.setVisibility(GONE); return; }
+            PageBitmaps.Key key = imageKey(position);
+            Bitmap instant = repo.bitmaps.get(key);
+            if (instant != null) {
+                showBitmap(position, instant);
+                return;
+            }
+            if (key.equals(decoding)) return;
+            File file = ready.get(position);
+            if (file == null) {
+                if (art.getDrawable() != null) return;
+                placeholder.setVisibility(VISIBLE);
+                placeholder.setText(failed.contains(position) ? "图片加载失败 · 点此重试" : source.tile(position).label());
+                return;
+            }
+            decoding = key;
+            int serial = ++revision;
+            decoder.execute(() -> {
+                Bitmap bitmap = repo.bitmaps.decode(key, file);
+                ui.post(() -> {
+                    if (disposed || bound != position || revision != serial) return;
+                    decoding = null;
+                    if (bitmap != null) showBitmap(position, bitmap);
+                    else {
+                        ready.remove(position);
+                        failed.add(position);
+                        paint(position);
+                    }
+                });
+            });
+        }
+
+        void showBitmap(int position, Bitmap bitmap) {
+            if (!browse) {
+                art.aspect = (float) bitmap.getHeight() / bitmap.getWidth();
+                ratios.put(position, art.aspect);
+            }
+            if (!(art.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable)
+                    || drawable.getBitmap() != bitmap) {
+                art.setImageBitmap(bitmap);
+                art.requestLayout();
+            }
+            placeholder.setVisibility(GONE);
+        }
+
+        void recycle() {
+            revision++;
+            bound = NO_POSITION;
+            media = null;
+            decoding = null;
+            art.setImageDrawable(null);
+            art.requestLayout();
+        }
+    }
+
+    private final class Artwork extends ImageView {
+        float aspect = ReaderRepository.COVER_ASPECT;
+        Artwork(Context context) { super(context); }
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            int height = showImages ? Math.max(1, Math.round(width * aspect)) : dp(78);
+            setMeasuredDimension(width, height);
+        }
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+}

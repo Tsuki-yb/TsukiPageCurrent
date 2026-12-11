@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application' version '8.11.1'
+    id 'com.chaquo.python' version '17.0.0'
+}
+
+android {
+    namespace 'net.pagecurrent.reader'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'net.pagecurrent.reader'
+        minSdk 24
+        targetSdk 35
+        versionCode 7
+        versionName '1.1.5'
+        testInstrumentationRunner 'net.pagecurrent.reader.ReaderSmoke'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.13'
+        def python = System.getenv('PAGECURRENT_BUILD_PYTHON')
+        if (python) buildPython(python)
+        pip {
+            options('--no-deps')
+            install 'jmcomic==2.6.20'
+            install 'commonx==0.6.40'
+            install 'pillow==11.0.0'
+            install 'pycryptodome==3.21.0'
+            install 'pyyaml==6.0.3'
+            install 'chaquopy-libjpeg==1.5.3'
+            install 'chaquopy-freetype==2.9.1'
+            install 'chaquopy-libpng==1.6.34'
+            install 'chaquopy-libyaml==0.2.5'
+            install 'requests==2.32.5'
+            install 'certifi==2025.11.12'
+            install 'charset-normalizer==3.4.4'
+            install 'idna==3.11'
+            install 'urllib3==2.5.0'
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+def licenseAssets = layout.buildDirectory.dir('generated/projectLicense')
+tasks.register('copyProjectLicense', Sync) {
+    from(rootProject.file('LICENSE'))
+    into(licenseAssets)
+}
+android.sourceSets.main.assets.srcDir(licenseAssets)
+tasks.named('preBuild').configure { dependsOn('copyProjectLicense') }

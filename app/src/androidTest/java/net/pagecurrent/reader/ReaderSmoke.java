@@ -1,0 +1,697 @@
+package net.pagecurrent.reader;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.pdf.PdfRenderer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.TextView;
+import android.widget.EditText;
+import android.widget.ImageView;
+import androidx.recyclerview.widget.GridLayoutManager;
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
+import java.util.UUID;
+import java.util.function.Predicate;
+
+public final class ReaderSmoke extends Instrumentation {
+    private String liveAlbum;
+    private int livePages;
+    private int proxyPort;
+    private static final String FIXTURE = """
+            from PIL import Image, ImageDraw
+            from shutil import copyfile
+            import time
+            body_calls = 0
+            catalogue_calls = 0
+            search_calls = []
+
+            def search(keyword, mode, order, period, page, ranking=False):
+                search_calls.append((keyword, mode, order, period, page))
+                if keyword:
+                    prefix = '关键词命中'
+                else:
+                    prefix = {'tf': '离线验收样例', 'mr': '最新验收', 'mv': '浏览验收 ' + period, 'mp': '图片验收'}[order]
+                numbers = (1,) if page == 1 else range(2, 13)
+                rows = [dict(id=str(number), title=f'{prefix} {number}', tags=['QA'], author='参考作者') for number in numbers]
+                return _json(dict(items=rows, next=2 if page == 1 and not keyword else 0, ranking=False))
+
+            def album_index(album_id, refresh=False):
+                global catalogue_calls
+                catalogue_calls += 1
+                return _json(dict(book=dict(id=album_id, title='离线验收样例 1', tags=['QA']), author='QA',
+                             parts=['1', '2']))
+
+            def recommend(seeds_json, page, personal):
+                seeds = json.loads(seeds_json)
+                if personal and not seeds:
+                    return _json(dict(items=[dict(id='12', title='点赞兜底', tags=['QA'])], next=0, fallback=True))
+                return _json(dict(items=[dict(id='12' if personal else '14', title='收藏推荐验收' if personal else '相似推荐验收', tags=['QA'])],
+                                  next=0))
+
+            def pages_for_chapter(chapter_id):
+                if chapter_id == '2':
+                    time.sleep(1.5)
+                numbers = (1, 2) if chapter_id == '1' else (3,)
+                rows = [dict(key=f'p-101-{number}', url=f'https://example.test/{number}', scramble=1) for number in numbers]
+                return _json(dict(title='上' if chapter_id == '1' else '下', pages=rows))
+
+            def fetch_preview(album_id, target):
+                if album_id == '1':
+                    image = Image.new('RGB', (480, 2800), '#de1133')
+                    ImageDraw.Draw(image).rectangle((0, 0, 479, 710), fill='#c6f087')
+                    image.save(target, format='PNG')
+                else:
+                    _draw(int(album_id), target)
+                return _json(dict(url=f'https://example.test/cover/{album_id}', scramble=1))
+
+            def fetch_image(url, target):
+                global body_calls
+                body_calls += 1
+                _draw(int(url.rsplit('/', 1)[-1]), target)
+
+            def decode_image(source, url, scramble, target):
+                copyfile(source, target)
+
+            def _draw(number, target):
+                image = Image.new('RGB', (480, 660), (30+number*5, 42, 76))
+                draw = ImageDraw.Draw(image)
+                draw.rounded_rectangle((38, 48, 442, 612), radius=30, fill='#c6f087')
+                draw.rectangle((74, 184, 406, 560), fill='#232941')
+                draw.text((80, 108), f'TPC        {number:02}', fill='#232941', font_size=30)
+                image.save(target, format='PNG')
+            """;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        liveAlbum = args.getString("liveAlbum");
+        if (liveAlbum != null) livePages = Integer.parseInt(args.getString("livePages", "0"));
+        proxyPort = Integer.parseInt(args.getString("proxyPort", "0"));
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        MainActivity activity = null;
+        Uri document = null;
+        Context context = getTargetContext();
+        try {
+            if (liveAlbum != null) {
+                verifyLive(context);
+                result.putString("stream", "\nPASS LIVE: recommendations (likes, latest, weekly views), first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            verifyLauncherIcon(context);
+            ReaderStore store = new ReaderStore(context);
+            context.getSharedPreferences("pagecurrent", Context.MODE_PRIVATE).edit()
+                    .putBoolean("accepted", true).remove("mit_notice_v1").apply();
+            try (BufferedReader license = new BufferedReader(new InputStreamReader(
+                    context.getAssets().open("LICENSE"), StandardCharsets.UTF_8))) {
+                verify("MIT License".equals(license.readLine()), "MIT text missing from APK");
+            }
+            store.previews(true);
+            store.recommendation(ReaderStore.Query.HOME);
+            store.columns(2);
+            store.previewRows(0);
+            store.readerAhead(0);
+            store.cacheDays(30);
+            store.clear("favorites");
+            store.clear("reading");
+            store.clear("queries");
+            store.remember(new ReaderStore.Query("离线历史测试", "tag", "tf", "a"));
+            File cacheRoot = new File(context.getFilesDir(), "book-cache");
+            BookCache disk = new BookCache(cacheRoot, new File(context.getCacheDir(), "pages"), 30);
+            disk.clear(null, null);
+            new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
+            Python.start(new AndroidPlatform(context));
+            Python python = Python.getInstance();
+            PyObject module = python.getModule("jm_bridge");
+            python.getBuiltins().callAttr("exec", FIXTURE, module.get("__dict__"));
+            File converted = new File(context.getCacheDir(), "qa-webp.png");
+            python.getBuiltins().callAttr("exec", """
+                    from java import jclass
+                    bmp = jclass('android.graphics.Bitmap')
+                    config = jclass('android.graphics.Bitmap$Config')
+                    fmt = jclass('android.graphics.Bitmap$CompressFormat')
+                    memory = jclass('java.io.ByteArrayOutputStream')()
+                    sample = bmp.createBitmap(36, 58, config.ARGB_8888)
+                    sample.eraseColor(-19712)
+                    assert sample.compress(fmt.WEBP, 80, memory)
+                    data = bytes(item & 255 for item in memory.toByteArray())
+                    _android_webp(data, 'https://example.test/media/photos/1/00001.webp', 1000, _test_path)
+                    assert Image.open(_test_path).size == (36, 58)
+                    sample.recycle()
+                    """, module.get("__dict__"), locals(python, converted));
+
+            Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity = (MainActivity) startActivitySync(intent);
+            MainActivity launched = activity;
+            await(() -> locate(launched, exact("月流")) != null
+                    && locate(launched, exact("TPC（TsukiPageCurrent）")) != null
+                    && locate(launched, exact("MIT 许可与免责声明")) != null, "updated first-launch notice");
+            verify(!store.noticeAccepted(), "notice accepted without user action");
+            click(launched, exact("我已年满 18 岁，已阅读并继续"), false);
+            verify(store.noticeAccepted(), "notice confirmation not recorded");
+            await(() -> locate(launched, exact("离线验收样例 1")) != null, "recommendation cards");
+            verify(locate(launched, exact("作者：参考作者  ·  标签：QA")) != null, "search card automatically exposes metadata");
+            File firstCover = new File(cacheRoot, "1/COVER/c-1.png");
+            await(firstCover::isFile, "first preview");
+            Bitmap cover = BitmapFactory.decodeFile(firstCover.getAbsolutePath());
+            try {
+                verify(cover.getHeight() <= Math.round(cover.getWidth() * ReaderRepository.COVER_ASPECT),
+                        "long source is visible beyond the first preview");
+                verify(cover.getPixel(20, cover.getHeight() - 2) == 0xffc6f087, "preview shows later panels");
+            } finally { cover.recycle(); }
+            verify(locate(launched, exact("推荐")) != null && locate(launched, exact("热门推荐")) == null,
+                    "recommendation heading");
+            verify(module.get("body_calls").toInt() == 0 && module.get("catalogue_calls").toInt() == 0,
+                    "homepage opened the reader or downloaded body images");
+            verify(module.get("search_calls").asList().size() == 1, "initial layout requested another result page");
+            click(launched, exact("最多点赞 ▾"), false);
+            selectDialogItem("最新发布");
+            await(() -> locate(launched, exact("最新验收 1")) != null, "latest recommendations without submitting");
+            click(launched, exact("全部时间 ▾"), false);
+            selectDialogItem("本周");
+            await(() -> locate(launched, exact("浏览验收 w 1")) != null, "weekly views recommendations");
+            click(launched, exact("最多浏览 ▾"), false);
+            selectDialogItem("图片最多");
+            await(() -> locate(launched, exact("图片验收 1")) != null, "picture count recommendations");
+            click(launched, exact("图片最多 ▾"), false);
+            selectDialogItem("为你推荐");
+            await(() -> locate(launched, exact("点赞兜底")) != null, "personal recommendations without favorites");
+            typeFilter(launched, "名称、标签或 JM ID", "测试");
+            click(launched, exact("最多点赞 ▾"), false);
+            selectDialogItem("最新发布");
+            await(() -> locate(launched, exact("最新发布 ▾")) != null, "staged keyword ordering");
+            verify(locate(launched, exact("点赞兜底")) != null, "changing filters with typed keyword submitted it");
+            click(launched, exact("搜索"), false);
+            await(() -> locate(launched, exact("关键词命中 1")) != null, "keyword search after recommendation");
+            typeFilter(launched, "名称、标签或 JM ID", "");
+            click(launched, view -> view.getId() == R.id.discover_order, false);
+            selectDialogItem("最多点赞");
+            await(() -> locate(launched, exact("离线验收样例 1")) != null, "return to recommendations");
+            click(launched, view -> view instanceof TextView text && text.getText().toString().startsWith("继续加载"), false);
+            await(() -> new File(cacheRoot, "2/COVER/c-2.png").isFile(), "manually load next results");
+            verify(locate(launched, view -> view instanceof PageStrip strip && strip.getLayoutManager()
+                    instanceof GridLayoutManager grid && grid.getSpanCount() == 2) != null, "two-column layout");
+            verify(!new File(cacheRoot, "11/COVER/c-11.png").exists(), "unseen preview was requested");
+            screenshot(launched, "qa-discovery.png");
+            verifyRewindUsesDecodedImage(launched, 8);
+            disk.saveJson("1", "1.json", new JSONObject().put("title", "旧版空章节")
+                    .put("pages", new JSONArray()), null, disk.epoch());
+            click(launched, exact("离线验收样例 1"), true);
+            await(() -> locate(launched, exact("章节加载中 · 1 / 2")) != null, "first chapter shown before late chapters");
+            await(() -> locate(launched, exact("目录已就绪 · 点此缓存全册")) != null, "ready to cache");
+            verify(locate(launched, exact("作者：QA  ·  标签：QA\n2 章  ·  JM 1")) != null, "reader metadata is visible without opening details");
+            File lastPage = new File(cacheRoot, "1/PAGES/p-101-3.png");
+            verify(!lastPage.exists(), "zero reader look-ahead loaded an unseen page");
+            await(() -> new File(cacheRoot, "14/COVER/c-14.png").isFile(), "related cover prepared during reading");
+            verify(locate(launched, exact("相似推荐验收")) == null, "related results should stay at the end");
+            click(launched, exact("目录已就绪 · 点此缓存全册"), false);
+            await(() -> locate(launched, exact("全册已缓存 · 点击漫画可隐藏工具栏")) != null, "full album preloading");
+            screenshot(launched, "qa-reader.png");
+            verify(lastPage.isFile(), "last chapter was not loaded");
+            verifyRewindUsesDecodedImage(launched, 2);
+            click(launched, view -> "切换收藏".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()), false);
+            verify(store.favorite("1") && store.progress("1") != null, "favorites or reading position missing");
+            runOnMainSync(() -> {
+                PageStrip pages = (PageStrip) find(launched.getWindow().getDecorView(), view -> view instanceof PageStrip);
+                pages.jump(3, 0);
+            });
+            await(() -> locate(launched, exact("相似推荐验收")) != null, "related books at end of reader");
+            await(() -> locate(launched, view -> view instanceof ImageView image
+                    && "首图 · JM 14".equals(image.getContentDescription())
+                    && image.getDrawable() instanceof BitmapDrawable) != null, "related cover visible at end");
+
+            ContentValues metadata = new ContentValues();
+            metadata.put(MediaStore.Downloads.DISPLAY_NAME, "TPC-smoke.pdf");
+            metadata.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+            document = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
+            verify(document != null, "no test document URI");
+            Uri output = document;
+            IntentFilter filter = new IntentFilter(Intent.ACTION_CREATE_DOCUMENT);
+            filter.addCategory(Intent.CATEGORY_OPENABLE);
+            filter.addDataType("application/pdf");
+            addMonitor(filter, new ActivityResult(Activity.RESULT_OK,
+                    new Intent().setData(output)), true);
+            click(launched, exact("保存 PDF"), false);
+            await(() -> validPdf(context, output), "saved and renderable PDF");
+            click(launched, exact("‹"), false);
+            click(launched, exact("最多点赞 ▾"), false);
+            selectDialogItem("为你推荐");
+            await(() -> locate(launched, exact("收藏推荐验收")) != null, "personal recommendations based on favorite");
+            click(launched, exact("▤  书架"), false);
+            await(() -> locate(launched, exact("离线验收样例 1")) != null, "favorite shown in library");
+            typeFilter(launched, "筛选标题、标签或 JM ID", "JM 99999");
+            verify(locate(launched, exact("没有匹配记录")) != null, "favorite can be filtered out");
+            typeFilter(launched, "筛选标题、标签或 JM ID", "ＪＭ １ QA");
+            verify(locate(launched, exact("离线验收样例 1")) != null, "normalized title and tag filter");
+            click(launched, exact("观看历史"), false);
+            typeFilter(launched, "筛选标题、标签或 JM ID", "样例");
+            verify(locate(launched, exact("离线验收样例 1")) != null, "reading history filter");
+            click(launched, exact("搜索历史"), false);
+            typeFilter(launched, "筛选关键词、搜索范围或排序", "历史 标签");
+            verify(locate(launched, exact("离线历史测试")) != null, "search history filter");
+            click(launched, exact("⚙  设置"), false);
+            await(() -> locate(launched, exact("搜索首图")) != null, "settings screen");
+            screenshot(launched, "qa-settings.png");
+            click(launched, exact("缓存管理"), true);
+            await(() -> locate(launched, exact("离线验收样例 1")) != null, "per-book cache listing");
+            screenshot(launched, "qa-cache.png");
+
+            python.getBuiltins().callAttr("exec", """
+                    def unavailable(*args):
+                        raise AssertionError('Network endpoint requested in offline test')
+                    search = album_index = pages_for_chapter = fetch_preview = fetch_image = unavailable
+                    """, module.get("__dict__"));
+            runOnMainSync(launched::finish);
+            activity = (MainActivity) startActivitySync(intent);
+            MainActivity reopened = activity;
+            click(reopened, exact("▤  书架"), false);
+            click(reopened, exact("离线验收样例 1"), true);
+            await(() -> locate(reopened, exact("目录已就绪 · 点此缓存全册")) != null, "disk-only catalog after activity restart");
+            click(reopened, exact("目录已就绪 · 点此缓存全册"), false);
+            await(() -> locate(reopened, exact("全册已缓存 · 点击漫画可隐藏工具栏")) != null, "disk-only images after activity restart");
+            click(reopened, exact("‹"), false);
+            verify(lastPage.setLastModified(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(31)), "age test file");
+            disk.setDays(0);
+            disk.prune();
+            verify(lastPage.exists(), "never expire retains an old file");
+            disk.setDays(30);
+            disk.prune();
+            verify(!lastPage.exists(), "30-day expiry removes old file");
+            disk.clear("1", BookCache.Kind.PAGES);
+            verify(new File(cacheRoot, "1/CONTENTS/index.json").isFile()
+                    && firstCover.isFile(), "clear only the selected cache type");
+            verify(new File(cacheRoot, "2/COVER/c-2.png").isFile() && store.favorite("1"), "unrelated data preserved");
+            verifyAutoLimit(context, cacheRoot, python, module);
+            verifyParallelStages(context, cacheRoot, python, module);
+            verifyCachedResults(context, python, module);
+            result.putString("stream", "\nPASS: parallel download and decode with bounded backlog, automatic book metadata, cache refresh, rewind reuse, related thumbnail, reader, search, offline, WebP, PDF and library regressions\n");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable error) {
+            result.putString("stream", "\nFAIL: " + error + "\n");
+            finish(Activity.RESULT_CANCELED, result);
+        } finally {
+            if (document != null) context.getContentResolver().delete(document, null, null);
+            if (activity != null) runOnMainSync(activity::finish);
+        }
+    }
+
+    private void verifyRewindUsesDecodedImage(MainActivity activity, int later) {
+        await(() -> displayedBitmap(activity, 0) != null, "initial item decoded");
+        Bitmap original = displayedBitmap(activity, 0);
+        runOnMainSync(() -> strip(activity).jump(later, 0));
+        await(() -> displayedBitmap(activity, 0) == null && displayedBitmap(activity, later) != null, "scroll away and decode later item");
+        runOnMainSync(() -> strip(activity).jump(0, 0));
+        await(() -> displayedBitmap(activity, 0) != null, "original item back on screen");
+        verify(displayedBitmap(activity, 0) == original, "reverse scroll decoded the old image again");
+    }
+
+    private Bitmap displayedBitmap(MainActivity activity, int position) {
+        AtomicReference<Bitmap> result = new AtomicReference<>();
+        runOnMainSync(() -> {
+            PageStrip list = strip(activity);
+            View tile = list.getLayoutManager().findViewByPosition(position);
+            if (tile != null) {
+                View art = find(tile, view -> view instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable);
+                if (art instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable drawable) {
+                    result.set(drawable.getBitmap());
+                }
+            }
+        });
+        return result.get();
+    }
+
+    private PageStrip strip(MainActivity activity) {
+        return (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
+    }
+
+    private void verifyCachedResults(Context context, Python python, PyObject module) throws Exception {
+        File directory = new File(context.getCacheDir(), "result-pages");
+        ResultCache cache = new ResultCache(directory);
+        ReaderStore.Query query = new ReaderStore.Query("CACHE-TEST", "all", "tf", "a");
+        String key = "[\"CACHE-TEST\",\"all\",\"tf\",\"a\",\"\"]";
+        cache.write(key, "{\"items\":[{\"id\":\"31\",\"title\":\"disk\"}],\"next\":0}", cache.generation());
+        File stored = new File(directory, UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)) + ".json");
+        verify(stored.setLastModified(System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)), "age search result cache");
+        python.getBuiltins().callAttr("exec", """
+                from threading import Event
+                allow_search = Event()
+                requests = 0
+                def search(*args):
+                    global requests
+                    requests += 1
+                    assert allow_search.wait(10)
+                    return _json(dict(items=[dict(id='32', title='fresh')], next=0))
+                """, module.get("__dict__"));
+        ReaderRepository repository = new ReaderRepository(context, 2, 1, 30);
+        try {
+            AtomicReference<String> snapshot = new AtomicReference<>();
+            AtomicReference<String> current = new AtomicReference<>();
+            runOnMainSync(() -> repository.search(query, 1, java.util.Collections.emptyList(), false,
+                    value -> snapshot.set(value.items().get(0).id()),
+                    (value, error) -> { if (error == null) current.set(value.items().get(0).id()); }));
+            await(() -> "31".equals(snapshot.get()), "old search results displayed before network returned");
+            verify(current.get() == null, "network response unexpectedly finished");
+            module.get("allow_search").callAttr("set");
+            await(() -> "32".equals(current.get()), "background refresh replaces search results");
+            current.set(null);
+            runOnMainSync(() -> repository.search(query, 1, java.util.Collections.emptyList(), false, null,
+                    (value, error) -> { if (error == null) current.set(value.items().get(0).id()); }));
+            await(() -> "32".equals(current.get()), "fresh cache used directly");
+            verify(module.get("requests").toInt() == 1, "fresh query hit the network again");
+        } finally {
+            module.get("allow_search").callAttr("set");
+            runOnMainSync(repository::close);
+        }
+    }
+    private void verifyLive(Context context) throws Exception {
+        verify(liveAlbum.matches("[0-9]+") && livePages >= 2 && livePages <= 20, "invalid live test sample");
+        if (proxyPort > 0) {
+            Python.start(new AndroidPlatform(context));
+            PyObject variables = Python.getInstance().getModule("os").get("environ");
+            variables.callAttr("__setitem__", "HTTPS_PROXY", "http://127.0.0.1:" + proxyPort);
+        }
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.previews(true);
+        store.previewRows(0);
+        store.columns(1);
+        store.readerAhead(-1);
+        store.recommendation(ReaderStore.Query.HOME);
+        File root = new File(context.getFilesDir(), "book-cache");
+        BookCache disk = new BookCache(root, new File(context.getCacheDir(), "pages"), 30);
+        disk.clear(null, null);
+        Intent launch = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(launch);
+        Uri document = null;
+        try {
+            await(() -> firstResult(activity) != null, 420, "live likes recommendation list");
+            await(() -> !disk.list().isEmpty(), 420, "live likes recommendation first preview");
+            for (BookCache.Entry entry : disk.list()) {
+                verify(entry.count(BookCache.Kind.CONTENTS) == 0 && entry.count(BookCache.Kind.PAGES) == 0,
+                        "recommendation stored chapter or body");
+            }
+            click(activity, exact("最多点赞 ▾"), false);
+            selectDialogItem("最新发布");
+            await(() -> firstResult(activity) != null && locate(activity, exact("最新发布 · 全部时间")) != null,
+                    750, "live latest recommendations");
+            click(activity, exact("全部时间 ▾"), false);
+            selectDialogItem("本周");
+            await(() -> firstResult(activity) != null && locate(activity, exact("最多浏览 · 本周")) != null,
+                    750, "live weekly views");
+            typeFilter(activity, "名称、标签或 JM ID", liveAlbum);
+            click(activity, exact("全站 ▾"), false);
+            selectDialogItem("JM ID");
+            click(activity, exact("搜索"), false);
+            await(() -> firstResult(activity) != null && new File(root, liveAlbum + "/COVER/c-" + liveAlbum + ".png").isFile(),
+                    750, "live ID result with first preview");
+            verify(!new File(root, liveAlbum + "/PAGES").exists(), "ID browsing downloaded body images");
+            runOnMainSync(() -> verify(firstResultNow(activity).performClick(), "open result"));
+            await(() -> locate(activity, exact("全册已缓存 · 点击漫画可隐藏工具栏")) != null,
+                    1800, "fully cached real album");
+            click(activity, view -> "切换收藏".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()), false);
+            verify(store.favorite(liveAlbum) && store.progress(liveAlbum) != null, "live library entry missing");
+            verify(store.searches().stream().anyMatch(item -> item.text().equals(liveAlbum)), "live search entry missing");
+            click(activity, exact("目录"), false);
+            selectDialogItem("关闭");
+
+            ContentValues metadata = new ContentValues();
+            metadata.put(MediaStore.Downloads.DISPLAY_NAME, "TPC-live-test.pdf");
+            metadata.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+            document = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
+            verify(document != null, "no live test destination");
+            Uri destination = document;
+            IntentFilter filter = new IntentFilter(Intent.ACTION_CREATE_DOCUMENT);
+            filter.addCategory(Intent.CATEGORY_OPENABLE);
+            filter.addDataType("application/pdf");
+            addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(destination)), true);
+            click(activity, exact("保存 PDF"), false);
+            await(() -> validPdf(context, destination, livePages, false), 1200, "real pages PDF validated");
+        } finally {
+            runOnMainSync(activity::finish);
+            if (document != null) context.getContentResolver().delete(document, null, null);
+            disk.clear(null, null);
+        }
+    }
+
+    private View firstResult(MainActivity activity) {
+        AtomicReference<View> found = new AtomicReference<>();
+        runOnMainSync(() -> found.set(firstResultNow(activity)));
+        return found.get();
+    }
+
+    private View firstResultNow(MainActivity activity) {
+        View discovered = find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
+        return discovered instanceof PageStrip list && list.getChildCount() > 0 ? list.getChildAt(0) : null;
+    }
+
+    private void selectDialogItem(String text) {
+        await(() -> {
+            AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
+            if (window == null) return false;
+            for (AccessibilityNodeInfo item : window.findAccessibilityNodeInfosByText(text)) {
+                if (!text.contentEquals(item.getText() == null ? "" : item.getText())) continue;
+                Rect bounds = new Rect();
+                item.getBoundsInScreen(bounds);
+                if (bounds.isEmpty()) continue;
+                long now = SystemClock.uptimeMillis();
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, bounds.centerX(), bounds.centerY(), 0);
+                MotionEvent up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, bounds.centerX(), bounds.centerY(), 0);
+                try { sendPointerSync(down); sendPointerSync(up); } finally { down.recycle(); up.recycle(); }
+                waitForIdleSync();
+                return true;
+            }
+            return false;
+        }, "dialog choice " + text);
+    }
+
+    private void verifyLauncherIcon(Context context) throws Exception {
+        Drawable icon = context.getDrawable(R.mipmap.ic_launcher);
+        verify(icon != null, "launcher icon missing");
+        if (Build.VERSION.SDK_INT >= 26) verify(icon instanceof AdaptiveIconDrawable, "expected adaptive launcher icon");
+        if (Build.VERSION.SDK_INT >= 33 && icon instanceof AdaptiveIconDrawable adaptive) {
+            verify(adaptive.getMonochrome() != null, "themed launcher layer missing");
+        }
+        Bitmap bitmap = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+        try {
+            icon.setBounds(0, 0, 192, 192);
+            icon.draw(new Canvas(bitmap));
+            verify((bitmap.getPixel(96, 96) >>> 24) == 255, "launcher background missing");
+            try (FileOutputStream output = new FileOutputStream(new File(context.getCacheDir(), "qa-launcher.png"))) {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output);
+            }
+        } finally { bitmap.recycle(); }
+    }
+
+    private void verifyAutoLimit(Context context, File cacheRoot, Python python, PyObject module) {
+        python.getBuiltins().callAttr("exec", """
+                from threading import Event
+                allow_release = Event()
+                first_started = Event()
+                second_started = Event()
+                def fetch_preview(album_id, target):
+                    if album_id == '90':
+                        first_started.set()
+                        assert allow_release.wait(10)
+                    if album_id == '91':
+                        second_started.set()
+                    _draw(1, target)
+                    return _json(dict(url=f'https://example.test/cover/{album_id}', scramble=1))
+                """, module.get("__dict__"));
+        ReaderRepository repository = new ReaderRepository(context, 3, 1, 30);
+        try {
+            runOnMainSync(() -> {
+                repository.image(ReaderRepository.Media.preview("90"), 4, (file, error) -> {});
+                repository.image(ReaderRepository.Media.preview("91"), 4, (file, error) -> {});
+            });
+            await(() -> module.get("first_started").callAttr("is_set").toBoolean(), "first background request");
+            runOnMainSync(() -> repository.image(ReaderRepository.Media.preview("92"), 1, (file, error) -> {}));
+            await(() -> new File(cacheRoot, "92/COVER/c-92.png").isFile(), "foreground slot available");
+            verify(!module.get("second_started").callAttr("is_set").toBoolean(), "background limit exceeded");
+            module.get("allow_release").callAttr("set");
+            await(() -> new File(cacheRoot, "91/COVER/c-91.png").isFile(), "queued background request progresses");
+        } finally {
+            module.get("allow_release").callAttr("set");
+            runOnMainSync(repository::close);
+        }
+    }
+
+    private void verifyParallelStages(Context context, File cacheRoot, Python python, PyObject module) {
+        python.getBuiltins().callAttr("exec", """
+                from threading import Event
+                release_decoders = Event()
+                decoding_started = Event()
+                transferred = 0
+                def fetch_image(url, target):
+                    global transferred
+                    _draw(1, target)
+                    transferred += 1
+                def decode_image(source, url, scramble, target):
+                    decoding_started.set()
+                    assert release_decoders.wait(12)
+                    copyfile(source, target)
+                """, module.get("__dict__"));
+        ReaderRepository repository = new ReaderRepository(context, 1, 1, 30);
+        try {
+            runOnMainSync(() -> {
+                for (int index = 1; index <= 8; index++) {
+                    ReaderRepository.Media media = new ReaderRepository.Media("p-99-" + index, "99",
+                            "https://example.test/media/photos/99/" + index + ".png", 1);
+                    repository.image(media, 1, (file, error) -> {});
+                }
+            });
+            await(() -> module.get("decoding_started").callAttr("is_set").toBoolean(), "first decode starts");
+            await(() -> module.get("transferred").toInt() >= 2, "second download completes during first decode even with one network slot");
+            await(() -> module.get("transferred").toInt() == 4, "bounded pipeline fills");
+            SystemClock.sleep(250);
+            verify(module.get("transferred").toInt() == 4, "downloads stop when decode backlog is full");
+            module.get("release_decoders").callAttr("set");
+            await(() -> new File(cacheRoot, "99/PAGES/p-99-8.png").isFile(), "remaining downloads resume and decode");
+        } finally {
+            module.get("release_decoders").callAttr("set");
+            runOnMainSync(repository::close);
+        }
+    }
+
+    private void typeFilter(Activity activity, String hint, String text) {
+        runOnMainSync(() -> {
+            View view = find(activity.getWindow().getDecorView(), item -> item instanceof EditText edit
+                    && hint.contentEquals(edit.getHint()));
+            verify(view != null, "missing filter");
+            ((EditText) view).setText(text);
+        });
+    }
+
+    private boolean validPdf(Context context, Uri uri) {
+        return validPdf(context, uri, 3, true);
+    }
+
+    private boolean validPdf(Context context, Uri uri, int pageCount, boolean checkColor) {
+        try (ParcelFileDescriptor file = context.getContentResolver().openFileDescriptor(uri, "r")) {
+            if (file == null || file.getStatSize() < 2000) return false;
+            try (PdfRenderer renderer = new PdfRenderer(ParcelFileDescriptor.dup(file.getFileDescriptor()))) {
+                if (renderer.getPageCount() != pageCount) return false;
+                for (int index = 0; index < renderer.getPageCount(); index++) {
+                    try (PdfRenderer.Page page = renderer.openPage(index)) {
+                        Bitmap bitmap = Bitmap.createBitmap(96, 132, Bitmap.Config.ARGB_8888);
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                        int pixel = bitmap.getPixel(48, 20);
+                        bitmap.recycle();
+                        if (checkColor && ((pixel >> 16) & 255) < 120) return false;
+                    }
+                }
+                return true;
+            }
+        } catch (Exception unavailable) { return false; }
+    }
+
+    private PyObject locals(Python python, File converted) {
+        PyObject locals = python.getBuiltins().callAttr("dict");
+        locals.callAttr("__setitem__", "_test_path", converted.getAbsolutePath());
+        return locals;
+    }
+
+    private void screenshot(Activity activity, String name) throws Exception {
+        AtomicReference<Bitmap> captured = new AtomicReference<>();
+        runOnMainSync(() -> {
+            View content = activity.findViewById(android.R.id.content);
+            if (content.getWidth() == 0 || content.getHeight() == 0) return;
+            Bitmap image = Bitmap.createBitmap(content.getWidth(), content.getHeight(), Bitmap.Config.ARGB_8888);
+            content.draw(new Canvas(image));
+            captured.set(image);
+        });
+        Bitmap image = captured.get();
+        if (image == null) return;
+        try (FileOutputStream output = new FileOutputStream(new File(activity.getCacheDir(), name))) {
+            image.compress(Bitmap.CompressFormat.PNG, 100, output);
+        } finally { image.recycle(); }
+    }
+
+    private void click(Activity activity, Predicate<View> predicate, boolean parent) {
+        java.util.concurrent.atomic.AtomicBoolean clicked = new java.util.concurrent.atomic.AtomicBoolean();
+        runOnMainSync(() -> {
+            View view = find(activity.getWindow().getDecorView(), predicate);
+            if (view != null && parent) view = (View) view.getParent();
+            clicked.set(view != null && view.performClick());
+        });
+        verify(clicked.get(), "could not click " + (predicate instanceof TextMatch match ? match.value() : "custom target"));
+    }
+
+    private View locate(Activity activity, Predicate<View> predicate) {
+        AtomicReference<View> found = new AtomicReference<>();
+        runOnMainSync(() -> found.set(find(activity.getWindow().getDecorView(), predicate)));
+        return found.get();
+    }
+
+    private View find(View view, Predicate<View> predicate) {
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (predicate.test(view)) return view;
+        if (view instanceof ViewGroup group) {
+            for (int index = 0; index < group.getChildCount(); index++) {
+                View match = find(group.getChildAt(index), predicate);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+
+    private static Predicate<View> exact(String text) {
+        return new TextMatch(text);
+    }
+
+    private record TextMatch(String value) implements Predicate<View> {
+        @Override public boolean test(View view) {
+            return view instanceof TextView label && value.contentEquals(label.getText());
+        }
+    }
+
+    private static void await(java.util.function.BooleanSupplier done, String action) {
+        await(done, 160, action);
+    }
+
+    private static void await(java.util.function.BooleanSupplier done, int steps, String action) {
+        for (int attempt = 0; attempt < steps; attempt++) {
+            if (done.getAsBoolean()) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Timed out: " + action);
+    }
+
+    private static void verify(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

@@ -1,0 +1,563 @@
+package net.pagecurrent.reader;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+final class ReaderRepository {
+    static final float COVER_ASPECT = 1.46f;
+    record SearchPage(List<ReaderStore.Book> items, int next, boolean fallback) {}
+    record Media(String key, String albumId, String url, int scramble) {
+        Media {
+            if (!key.matches("[acp]-[0-9]+(-[0-9]+)?")) throw new IllegalArgumentException("Invalid image key");
+        }
+        static Media preview(String albumId) { return new Media("c-" + albumId, albumId, null, 0); }
+    }
+    record Page(Media media, String chapter, int inChapter) {}
+    record Chapter(String title, int start) {}
+    record Plan(ReaderStore.Book book, String author, List<String> parts) {}
+    record ChapterPages(String title, List<Page> pages) {}
+    record Album(ReaderStore.Book book, String author, List<Page> pages, List<Chapter> chapters) {}
+    interface Ticket { void cancel(); default void promote(int priority) {} }
+
+    private record StagedImage(File file, String url, int scramble, long revision) {
+        boolean needsDecode() { return url != null; }
+        void discard() { if (needsDecode()) file.delete(); }
+    }
+
+    private static final Comparator<Job<?>> JOB_ORDER =
+            Comparator.<Job<?>>comparingInt(job -> job.priority).thenComparingLong(job -> job.sequence);
+    private static final int DECODE_WORKERS = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2));
+
+    private final Context context;
+    final BookCache cache;
+    final ResultCache resultCache;
+    final PageBitmaps bitmaps = new PageBitmaps();
+    private final Map<String, ReaderStore.Book> knownBooks = new ConcurrentHashMap<>();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService workers = Executors.newFixedThreadPool(8);
+    private final ExecutorService disk = Executors.newFixedThreadPool(2);
+    private final ExecutorService imageDecoders = Executors.newFixedThreadPool(DECODE_WORKERS);
+    private final PriorityQueue<Job<?>> waiting = new PriorityQueue<>(JOB_ORDER);
+    private final PriorityQueue<DecodeTask> toDecode = new PriorityQueue<>(
+            Comparator.<DecodeTask>comparingInt(task -> task.flight.priority()).thenComparingLong(task -> task.sequence));
+    private final Map<String, Flight> flights = new HashMap<>();
+    private int limit;
+    private int autoLimit;
+    private int active;
+    private int autoActive;
+    private int foregroundLists;
+    private int imagesInPipeline;
+    private int decoding;
+    private boolean keepListSlot;
+    private long nextSequence;
+    private boolean closed;
+    private volatile PyObject bridge;
+
+    ReaderRepository(Context context, int limit, int autoLimit, int cacheDays) {
+        this.context = context.getApplicationContext();
+        cache = new BookCache(new File(context.getFilesDir(), "book-cache"), new File(context.getCacheDir(), "pages"), cacheDays);
+        resultCache = new ResultCache(new File(context.getCacheDir(), "result-pages"));
+        this.limit = limit;
+        this.autoLimit = autoLimit;
+    }
+
+    void setLimits(int limit, int autoLimit) { this.limit = limit; this.autoLimit = autoLimit; pump(); }
+
+    void keepListSlot(boolean enabled) { keepListSlot = enabled; pump(); }
+
+    void noteBook(ReaderStore.Book book) { knownBooks.put(book.id(), book); }
+
+    private PyObject bridge() {
+        PyObject ready = bridge;
+        if (ready != null) return ready;
+        synchronized (ReaderRepository.class) {
+            if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+            if (bridge == null) bridge = Python.getInstance().getModule("jm_bridge");
+            return bridge;
+        }
+    }
+
+    Ticket search(ReaderStore.Query query, int page, List<ReaderStore.Book> favorites, boolean force,
+                  Consumer<SearchPage> cached, BiConsumer<SearchPage, Exception> done) {
+        boolean personal = query.order().equals(ReaderStore.Query.PERSONAL);
+        String seeds = personal ? seeds(favorites) : "";
+        String key = page == 1 ? new JSONArray(java.util.Arrays.asList(query.text(), query.mode(), query.order(), query.period(), seeds)).toString() : null;
+        return result(0, key, force, cached, () -> personal
+                ? bridge().callAttr("recommend", seeds, page, true).toString()
+                : bridge().callAttr("search", query.text(), query.mode(), query.order(), query.period(), page).toString(), done);
+    }
+
+    Ticket related(ReaderStore.Book book, BiConsumer<SearchPage, Exception> done) {
+        String seeds = seeds(java.util.Collections.singletonList(book));
+        return result(8, "related:" + seeds, false, null,
+                () -> bridge().callAttr("recommend", seeds, 1, false).toString(), done);
+    }
+
+    private static String seeds(List<ReaderStore.Book> books) {
+        JSONArray seeds = new JSONArray();
+        for (ReaderStore.Book book : books) {
+            try { seeds.put(book.json()); } catch (org.json.JSONException ignored) {}
+        }
+        return seeds.toString();
+    }
+
+    private Ticket result(int priority, String key, boolean force, Consumer<SearchPage> cached,
+                          Callable<String> fetch, BiConsumer<SearchPage, Exception> done) {
+        if (key == null) return submit(priority, () -> parseSearch(fetch.call()), done);
+        Deferred request = new Deferred();
+        disk.execute(() -> {
+            ResultCache.Snapshot snapshot = resultCache.read(key);
+            SearchPage available = null;
+            if (snapshot != null) {
+                try { available = parseSearch(snapshot.json()); } catch (Exception ignored) {}
+            }
+            SearchPage saved = available;
+            ui.post(() -> {
+                if (closed || request.cancelled) return;
+                if (saved != null && !force && snapshot.fresh()) {
+                    done.accept(saved, null);
+                    return;
+                }
+                if (saved != null && cached != null) cached.accept(saved);
+                request.delegate = submit(priority, () -> {
+                    long revision = resultCache.generation();
+                    String payload = fetch.call();
+                    SearchPage value = parseSearch(payload);
+                    if (!value.items().isEmpty()) resultCache.write(key, payload, revision);
+                    else resultCache.remove(key, revision);
+                    return value;
+                }, (value, error) -> {
+                    if (error != null && saved != null && cached == null) done.accept(saved, null);
+                    else done.accept(value, error);
+                });
+            });
+        });
+        return request;
+    }
+
+    private SearchPage parseSearch(String payload) throws Exception {
+        JSONObject json = new JSONObject(payload);
+        JSONArray rows = json.getJSONArray("items");
+        List<ReaderStore.Book> books = new ArrayList<>();
+        for (int position = 0; position < rows.length(); position++) {
+            ReaderStore.Book book = ReaderStore.Book.read(rows.getJSONObject(position));
+            noteBook(book);
+            books.add(book);
+        }
+        return new SearchPage(books, json.getInt("next"), json.optBoolean("fallback"));
+    }
+
+    Ticket albumIndex(String id, boolean refresh, BiConsumer<Plan, Exception> done) {
+        return submit(0, () -> {
+            if (refresh) cache.clear(id, BookCache.Kind.CONTENTS);
+            long revision = cache.epoch();
+            JSONObject json = cache.json(id, "index.json");
+            if (json != null) {
+                try {
+                    Plan cached = parsePlan(json);
+                    if (!cached.parts().isEmpty()) return cached;
+                } catch (Exception ignored) {}
+            }
+            json = new JSONObject(bridge().callAttr("album_index", id, refresh).toString());
+            Plan result = parsePlan(json);
+            noteBook(result.book());
+            if (!result.parts().isEmpty()) cache.saveJson(id, "index.json", json, result.book(), revision);
+            return result;
+        }, done);
+    }
+
+    private static Plan parsePlan(JSONObject json) throws Exception {
+        ReaderStore.Book book = ReaderStore.Book.read(json.getJSONObject("book"));
+        String author = json.optString("author", book.author());
+        if (book.author().isEmpty() && !author.isEmpty()) book = new ReaderStore.Book(book.id(), book.title(), book.tags(), author);
+        return new Plan(book, author, ReaderStore.strings(json.getJSONArray("parts")));
+    }
+
+    Ticket chapter(String albumId, String id, int priority, BiConsumer<ChapterPages, Exception> done) {
+        return submit(priority, () -> {
+            if (!id.matches("[0-9]+")) throw new IOException("Invalid chapter ID");
+            String name = id + ".json";
+            long revision = cache.epoch();
+            JSONObject group = cache.json(albumId, name);
+            if (group != null) {
+                try {
+                    ChapterPages cached = parseChapter(albumId, group);
+                    if (!cached.pages().isEmpty()) return cached;
+                } catch (Exception ignored) {}
+            }
+            group = new JSONObject(bridge().callAttr("pages_for_chapter", id).toString());
+            ChapterPages result = parseChapter(albumId, group);
+            if (!result.pages().isEmpty()) cache.saveJson(albumId, name, group, knownBooks.get(albumId), revision);
+            return result;
+        }, done);
+    }
+
+    private static ChapterPages parseChapter(String albumId, JSONObject group) throws Exception {
+        String name = group.getString("title");
+        JSONArray items = group.getJSONArray("pages");
+        List<Page> pages = new ArrayList<>();
+        for (int page = 0; page < items.length(); page++) {
+            JSONObject row = items.getJSONObject(page);
+            pages.add(new Page(new Media(row.getString("key"), albumId, row.getString("url"),
+                    row.getInt("scramble")), name, page));
+        }
+        return new ChapterPages(name, pages);
+    }
+
+    Ticket image(Media media, int priority, BiConsumer<File, Exception> done) {
+        BookCache.Kind kind = media.url() == null ? BookCache.Kind.COVER : BookCache.Kind.PAGES;
+        String key = media.albumId() + "/" + kind + "/" + media.key();
+        Flight flight = flights.get(key);
+        boolean fresh = flight == null;
+        if (flight == null) {
+            flight = new Flight();
+            flights.put(key, flight);
+        }
+        Subscription subscription = new Subscription(key, flight, priority, done);
+        flight.listeners.add(subscription);
+        if (fresh) {
+            if (priority < 4) findLocalImage(key, flight, media, kind);
+            else fetchImage(key, flight, media, kind);
+        } else subscription.promote(priority);
+        return subscription;
+    }
+
+    private void findLocalImage(String key, Flight flight, Media media, BookCache.Kind kind) {
+        disk.execute(() -> {
+            File file = cache.hit(media.albumId(), kind, media.key() + ".png");
+            ui.post(() -> {
+                if (closed || flights.get(key) != flight) return;
+                if (file != null) finishImage(key, flight, file, null);
+                else fetchImage(key, flight, media, kind);
+            });
+        });
+    }
+
+    private void fetchImage(String key, Flight flight, Media media, BookCache.Kind kind) {
+        flight.job = submit(flight.priority(), true, () -> transfer(media, kind),
+                (staged, error) -> enqueueDecode(key, flight, media, kind, staged, error), StagedImage::discard);
+    }
+
+    private void enqueueDecode(String key, Flight flight, Media media, BookCache.Kind kind,
+                               StagedImage staged, Exception error) {
+        if (error != null || !staged.needsDecode() || flight.listeners.isEmpty()) {
+            imagesInPipeline--;
+            File cached = staged != null && !staged.needsDecode() ? staged.file() : null;
+            if (staged != null) staged.discard();
+            finishImage(key, flight, cached, error);
+            return;
+        }
+        DecodeTask task = new DecodeTask(key, flight, media, kind, staged, flight.job.sequence);
+        flight.decode = task;
+        toDecode.add(task);
+        pumpDecoders();
+    }
+
+    private void pumpDecoders() {
+        while (!closed && decoding < DECODE_WORKERS && !toDecode.isEmpty()) {
+            DecodeTask task = toDecode.remove();
+            decoding++;
+            imageDecoders.execute(task::run);
+        }
+    }
+
+    private void finishImage(String key, Flight flight, File file, Exception error) {
+        flights.remove(key, flight);
+        for (Subscription item : new ArrayList<>(flight.listeners)) {
+            if (!item.cancelled) item.done.accept(file, error);
+        }
+    }
+
+    private StagedImage transfer(Media media, BookCache.Kind kind) throws Exception {
+        String name = media.key() + ".png";
+        long revision = cache.epoch();
+        File target = cache.hit(media.albumId(), kind, name);
+        if (target != null) return new StagedImage(target, null, 0, revision);
+        File source = cache.temporary(".download");
+        boolean retained = false;
+        try {
+            String url = media.url();
+            int scramble = media.scramble();
+            if (kind == BookCache.Kind.COVER) {
+                JSONObject preview = new JSONObject(bridge().callAttr("fetch_preview", media.albumId(),
+                        source.getAbsolutePath()).toString());
+                url = preview.getString("url");
+                scramble = preview.getInt("scramble");
+            } else bridge().callAttr("fetch_image", url, source.getAbsolutePath());
+            if (source.length() == 0) throw new IOException("Empty image");
+            StagedImage staged = new StagedImage(source, url, scramble, revision);
+            retained = true;
+            return staged;
+        } finally {
+            if (!retained) source.delete();
+        }
+    }
+
+    private File restoreImage(StagedImage staged, Media media, BookCache.Kind kind) throws IOException {
+        String name = media.key() + ".png";
+        File partial = cache.temporary(".png");
+        try {
+            bridge().callAttr("decode_image", staged.file().getAbsolutePath(), staged.url(), staged.scramble(),
+                    partial.getAbsolutePath());
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(partial.getAbsolutePath(), bounds);
+            if (bounds.outWidth < 1 || bounds.outHeight < 1) throw new IOException("Invalid image");
+            if (kind == BookCache.Kind.COVER) {
+                int coverHeight = Math.round(bounds.outWidth * COVER_ASPECT);
+                if (bounds.outHeight > coverHeight) {
+                    File cropped = cache.temporary(".png");
+                    try {
+                        trimCover(partial, cropped, bounds.outWidth, coverHeight);
+                        return cache.commit(media.albumId(), kind, name, cropped, knownBooks.get(media.albumId()), staged.revision());
+                    } finally { cropped.delete(); }
+                }
+            }
+            return cache.commit(media.albumId(), kind, name, partial, knownBooks.get(media.albumId()), staged.revision());
+        } finally {
+            partial.delete();
+        }
+    }
+
+    private static void trimCover(File source, File target, int width, int height) throws IOException {
+        BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(source.getAbsolutePath(), false);
+        if (decoder == null) throw new IOException("Invalid preview");
+        Bitmap artwork;
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = 1;
+            while (width / options.inSampleSize > 1200) options.inSampleSize *= 2;
+            artwork = decoder.decodeRegion(new Rect(0, 0, width, height), options);
+        } finally { decoder.recycle(); }
+        if (artwork == null) throw new IOException("Invalid preview region");
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            if (!artwork.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("Cannot encode preview");
+        } finally { artwork.recycle(); }
+    }
+
+    static Bitmap bitmap(File file, int width, int maxEdge) {
+        return bitmap(file, width, maxEdge, Long.MAX_VALUE, 2f);
+    }
+
+    static Bitmap bitmap(File file, int width, int maxEdge, long maxPixels, float scale) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth < 1 || bounds.outHeight < 1) return null;
+        BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inSampleSize = 1;
+        while ((bounds.outWidth / decode.inSampleSize > width * scale)
+                || (Math.max(bounds.outHeight, bounds.outWidth) / decode.inSampleSize > maxEdge)
+                || ((long) (bounds.outWidth / decode.inSampleSize) * (bounds.outHeight / decode.inSampleSize) > maxPixels)) {
+            decode.inSampleSize *= 2;
+        }
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), decode);
+    }
+
+    void close() {
+        closed = true;
+        waiting.clear();
+        for (DecodeTask task : toDecode) task.staged.discard();
+        toDecode.clear();
+        flights.clear();
+        disk.shutdown();
+        imageDecoders.shutdown();
+        bitmaps.close();
+        workers.shutdown();
+    }
+
+    private <Value> Job<Value> submit(int priority, Callable<Value> action, BiConsumer<Value, Exception> done) {
+        return submit(priority, false, action, done, ignored -> {});
+    }
+
+    private <Value> Job<Value> submit(int priority, boolean transfer, Callable<Value> action,
+                                      BiConsumer<Value, Exception> done, Consumer<Value> discard) {
+        Job<Value> job = new Job<>(priority, nextSequence++, transfer, action, done, discard);
+        if (!closed) { waiting.add(job); pump(); }
+        return job;
+    }
+
+    private void pump() {
+        while (!closed && active < limit && !waiting.isEmpty()) {
+            Job<?> job = waiting.peek();
+            if (job.transfer && imagesInPipeline >= Math.max(4, limit + DECODE_WORKERS)) {
+                job = waiting.stream().filter(candidate -> !candidate.transfer).min(JOB_ORDER).orElse(null);
+                if (job == null) return;
+            }
+            int priority = job.priority;
+            if (priority >= 4 && autoActive >= autoLimit) return;
+            if (keepListSlot && limit > 1 && priority > 0 && foregroundLists == 0 && active >= limit - 1) return;
+            waiting.remove(job);
+            job.started = true;
+            job.background = job.priority >= 4;
+            if (job.background) autoActive++;
+            if (priority == 0) foregroundLists++;
+            if (job.transfer) imagesInPipeline++;
+            active++;
+            workers.execute(job::run);
+        }
+    }
+
+    private final class Job<Value> implements Ticket {
+        int priority;
+        final long sequence;
+        final boolean transfer;
+        final Callable<Value> action;
+        final BiConsumer<Value, Exception> done;
+        final Consumer<Value> discard;
+        boolean started;
+        boolean background;
+        boolean cancelled;
+
+        Job(int priority, long sequence, boolean transfer, Callable<Value> action, BiConsumer<Value, Exception> done,
+            Consumer<Value> discard) {
+            this.priority = priority;
+            this.sequence = sequence;
+            this.transfer = transfer;
+            this.action = action;
+            this.done = done;
+            this.discard = discard;
+        }
+
+        @Override public void cancel() {
+            cancelled = true;
+            if (!started) waiting.remove(this);
+        }
+
+        @Override public void promote(int priority) { setPriority(Math.min(this.priority, priority)); }
+
+        void setPriority(int value) {
+            if (!started && !cancelled && value != priority && waiting.remove(this)) {
+                priority = value;
+                waiting.add(this);
+            }
+        }
+
+        void run() {
+            Value value = null;
+            Exception error = null;
+            try { value = action.call(); }
+            catch (Exception problem) { error = problem; }
+            Value result = value;
+            Exception failure = error;
+            ui.post(() -> {
+                active--;
+                if (background) autoActive--;
+                if (priority == 0) foregroundLists--;
+                try {
+                    if (!cancelled && !closed) done.accept(result, failure);
+                    else if (result != null) discard.accept(result);
+                } finally { pump(); }
+            });
+        }
+    }
+
+    private final class DecodeTask {
+        final String key;
+        final Flight flight;
+        final Media media;
+        final BookCache.Kind kind;
+        final StagedImage staged;
+        final long sequence;
+
+        DecodeTask(String key, Flight flight, Media media, BookCache.Kind kind, StagedImage staged, long sequence) {
+            this.key = key;
+            this.flight = flight;
+            this.media = media;
+            this.kind = kind;
+            this.staged = staged;
+            this.sequence = sequence;
+        }
+
+        void run() {
+            File decoded = null;
+            Exception failure = null;
+            try { decoded = restoreImage(staged, media, kind); }
+            catch (Exception error) { failure = error; }
+            finally { staged.discard(); }
+            File file = decoded;
+            Exception error = failure;
+            ui.post(() -> {
+                decoding--;
+                imagesInPipeline--;
+                try { if (!closed) finishImage(key, flight, file, error); }
+                finally { pumpDecoders(); pump(); }
+            });
+        }
+    }
+
+    private final class Flight {
+        Job<StagedImage> job;
+        DecodeTask decode;
+        final List<Subscription> listeners = new ArrayList<>();
+        int priority() { return listeners.stream().mapToInt(item -> item.priority).min().orElse(30); }
+    }
+
+    private static final class Deferred implements Ticket {
+        private boolean cancelled;
+        private Ticket delegate;
+        @Override public void cancel() { if (delegate != null) delegate.cancel(); cancelled = true; }
+    }
+
+    private final class Subscription implements Ticket {
+        final String key;
+        final Flight flight;
+        final BiConsumer<File, Exception> done;
+        int priority;
+        boolean cancelled;
+
+        Subscription(String key, Flight flight, int priority, BiConsumer<File, Exception> done) {
+            this.key = key;
+            this.flight = flight;
+            this.priority = priority;
+            this.done = done;
+        }
+
+        @Override public void cancel() {
+            if (cancelled) return;
+            cancelled = true;
+            flight.listeners.remove(this);
+            if (flight.listeners.isEmpty() && flight.decode != null && toDecode.remove(flight.decode)) {
+                flight.decode.staged.discard();
+                imagesInPipeline--;
+                flights.remove(key, flight);
+                pump();
+            } else if (flight.listeners.isEmpty() && (flight.job == null || !flight.job.started)) {
+                if (flight.job != null) flight.job.cancel();
+                flights.remove(key, flight);
+            } else resetPriority();
+        }
+
+        @Override public void promote(int value) { priority = value; resetPriority(); pump(); }
+
+        private void resetPriority() {
+            if (flight.job != null) flight.job.setPriority(flight.priority());
+            if (flight.decode != null && toDecode.remove(flight.decode)) toDecode.add(flight.decode);
+        }
+    }
+}
