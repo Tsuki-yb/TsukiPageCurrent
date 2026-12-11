@@ -168,7 +168,7 @@ public final class ReaderSmoke extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
-            if (!scenario.isEmpty()) {
+            if (!scenario.isEmpty() && liveAlbum == null) {
                 verifyResilience(context);
                 result.putString("stream", "\nPASS " + scenario + ": chapter gaps, stable anchors and durable offline cache\n");
                 finish(Activity.RESULT_OK, result);
@@ -176,7 +176,9 @@ public final class ReaderSmoke extends Instrumentation {
             }
             if (liveAlbum != null) {
                 verifyLive(context);
-                result.putString("stream", "\nPASS LIVE: rankings, personalized recommendations, related covers, first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
+                result.putString("stream", scenario.equals("behavior-live")
+                        ? "\nPASS LIVE: click-only personalized recommendations and related cards\n"
+                        : "\nPASS LIVE: rankings, personalized recommendations, related covers, first preview only, JM ID search, catalogue, full reading, favorite, history, and real-image PDF\n");
                 finish(Activity.RESULT_OK, result);
                 return;
             }
@@ -1003,6 +1005,7 @@ public final class ReaderSmoke extends Instrumentation {
     }
     private void verifyLive(Context context) throws Exception {
         verify(liveAlbum.matches("[0-9]+") && livePages >= 2 && livePages <= 20, "invalid live test sample");
+        boolean behaviorOnly = scenario.equals("behavior-live");
         if (proxyPort > 0) {
             Python.start(new AndroidPlatform(context));
             PyObject variables = Python.getInstance().getModule("os").get("environ");
@@ -1010,11 +1013,13 @@ public final class ReaderSmoke extends Instrumentation {
         }
         ReaderStore store = new ReaderStore(context);
         store.acceptNotice();
-        store.previews(true);
+        store.previews(!behaviorOnly);
         store.previewRows(0);
         store.columns(1);
-        store.readerAhead(-1);
+        store.readerAhead(behaviorOnly ? 0 : -1);
         store.recommendation(ReaderStore.Query.HOME);
+        store.learnRecommendations(true);
+        store.clearRecommendationActivity();
         store.clear("favorites");
         store.clear("offline");
         new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
@@ -1027,10 +1032,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         try {
             await(() -> firstResult(activity) != null, 420, "live likes recommendation list");
-            await(() -> !disk.list().isEmpty(), 420, "live likes recommendation first preview");
-            for (BookCache.Entry entry : disk.list()) {
-                verify(entry.count(BookCache.Kind.CONTENTS) == 0 && entry.count(BookCache.Kind.PAGES) == 0,
-                        "recommendation stored chapter or body");
+            if (!behaviorOnly) {
+                await(() -> !disk.list().isEmpty(), 420, "live likes recommendation first preview");
+                for (BookCache.Entry entry : disk.list()) {
+                    verify(entry.count(BookCache.Kind.CONTENTS) == 0 && entry.count(BookCache.Kind.PAGES) == 0,
+                            "recommendation stored chapter or body");
+                }
             }
             click(activity, exact("最多点赞"), false);
             selectDialogItem("最新发布");
@@ -1044,10 +1051,20 @@ public final class ReaderSmoke extends Instrumentation {
             click(activity, exact("全站"), false);
             selectDialogItem("JM ID");
             click(activity, exact("搜索"), false);
-            await(() -> firstResult(activity) != null && new File(root, liveAlbum + "/COVER/c-" + liveAlbum + ".png").isFile(),
-                    750, "live ID result with first preview");
+            await(() -> firstResult(activity) != null
+                            && (behaviorOnly || new File(root, liveAlbum + "/COVER/c-" + liveAlbum + ".png").isFile()),
+                    750, "live ID result");
             verify(!new File(root, liveAlbum + "/PAGES").exists(), "ID browsing downloaded body images");
             runOnMainSync(() -> verify(firstResultNow(activity).performClick(), "open result"));
+            if (behaviorOnly) {
+                JSONObject interaction = new JSONArray(store.recommendationActivity()).getJSONObject(0);
+                verify(interaction.getString("id").equals(liveAlbum) && interaction.getLong("opened") > 0,
+                        "opening the real result should record the click");
+                await(() -> locate(activity, exact("目录已就绪 · 点此缓存全册")) != null, 550, "real catalogue ready");
+                verifyLiveRecommendations(activity, false);
+                verify(store.favorites().isEmpty(), "the personalized list should work without favorites");
+                return;
+            }
             await(() -> locate(activity, exact("全册已缓存 · 点击漫画可隐藏工具栏")) != null,
                     1800, "fully cached real album");
             click(activity, view -> "切换收藏".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()), false);
@@ -1068,28 +1085,32 @@ public final class ReaderSmoke extends Instrumentation {
             addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(destination)), true);
             click(activity, exact("保存 PDF"), false);
             await(() -> validPdf(context, destination, livePages, false), 1200, "real pages PDF validated");
-            runOnMainSync(() -> {
-                PageStrip pages = (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
-                pages.jump(livePages, 0);
-            });
-            await(() -> locate(activity, view -> view instanceof ImageView image
-                    && image.getContentDescription() != null
-                    && image.getContentDescription().toString().startsWith("首图 · JM ")
-                    && !("首图 · JM " + liveAlbum).contentEquals(image.getContentDescription())
-                    && image.getDrawable() instanceof BitmapDrawable) != null, 1600, "live related cover");
-
-            click(activity, exact("‹"), false);
-            typeFilter(activity, "名称、标签或 JM ID", "");
-            click(activity, exact("搜索"), false);
-            click(activity, exact("最多浏览"), false);
-            selectDialogItem("为你推荐");
-            await(() -> firstResult(activity) != null && locate(activity, exact("随阅读与收藏更新")) != null,
-                    1600, "live personalized home recommendations");
+            verifyLiveRecommendations(activity, true);
         } finally {
             runOnMainSync(activity::finish);
             if (document != null) context.getContentResolver().delete(document, null, null);
             disk.clear(null, null);
         }
+    }
+
+    private void verifyLiveRecommendations(MainActivity activity, boolean loadedCover) {
+        runOnMainSync(() -> {
+            PageStrip pages = (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
+            pages.jump(livePages, 0);
+        });
+        await(() -> locate(activity, view -> view instanceof ImageView image
+                && image.getContentDescription() != null
+                && image.getContentDescription().toString().startsWith("首图 · JM ")
+                && !("首图 · JM " + liveAlbum).contentEquals(image.getContentDescription())
+                && (!loadedCover || image.getDrawable() instanceof BitmapDrawable)) != null, 400, "live related card");
+
+        click(activity, exact("‹"), false);
+        typeFilter(activity, "名称、标签或 JM ID", "");
+        click(activity, exact("搜索"), false);
+        click(activity, exact("最多浏览"), false);
+        selectDialogItem("为你推荐");
+        await(() -> firstResult(activity) != null && locate(activity, exact("随阅读与收藏更新")) != null,
+                400, "live personalized home recommendations");
     }
 
     private View firstResult(MainActivity activity) {
