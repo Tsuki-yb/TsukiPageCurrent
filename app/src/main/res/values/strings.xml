@@ -2,7 +2,7 @@
     <string name="app_name">@string/brand_chinese</string>
     <string name="brand_chinese" translatable="false">月流</string>
     <string name="brand_full_name" translatable="false">TPC（TsukiPageCurrent）</string>
-    <string name="brand_wordmark" translatable="false">TPC  /  01</string>
+    <string name="brand_wordmark" translatable="false">TPC</string>
     <string name="about_title" translatable="false">关于月流</string>
     <string name="about_summary" translatable="false">%1$s · MIT 开源 · 点击查看许可与免责声明</string>
     <string name="welcome_age" translatable="false">本应用连接第三方漫画来源，可能出现成人内容。仅限年满 18 岁且当地法律允许的用户使用。搜索记录、阅读进度和收藏只保存在此设备。</string>

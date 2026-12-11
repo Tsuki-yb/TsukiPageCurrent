@@ -130,6 +130,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("layout")) {
+                verifyPresentation(context);
+                result.putString("stream", "\nPASS layout: responsive masthead, navigation, empty shelf and settings\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("pressure")) {
                 verifyStoragePressure(context);
                 result.putString("stream", "\nPASS pressure: storage reserve, offline resume, PNG repair and cache clear isolation\n");
@@ -205,6 +211,7 @@ public final class ReaderSmoke extends Instrumentation {
                     && locate(launched, exact("TPC（TsukiPageCurrent）")) != null
                     && locate(launched, exact("MIT 许可与免责声明")) != null, "updated first-launch notice");
             verify(!store.noticeAccepted(), "notice accepted without user action");
+            screenshot(launched, "qa-welcome.png");
             click(launched, exact("我已年满 18 岁，已阅读并继续"), false);
             verify(store.noticeAccepted(), "notice confirmation not recorded");
             await(() -> locate(launched, exact("离线验收样例 1")) != null, "recommendation cards");
@@ -295,8 +302,9 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("最多点赞 ▾"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("收藏推荐验收")) != null, "personal recommendations based on favorite");
-            click(launched, exact("▤  书架"), false);
+            click(launched, view -> view.getId() == R.id.nav_library, false);
             await(() -> locate(launched, exact("离线验收样例 1")) != null, "favorite shown in library");
+            screenshot(launched, "qa-library.png");
             typeFilter(launched, "筛选标题、标签或 JM ID", "JM 99999");
             verify(locate(launched, exact("没有匹配记录")) != null, "favorite can be filtered out");
             typeFilter(launched, "筛选标题、标签或 JM ID", "ＪＭ １ QA");
@@ -307,7 +315,7 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("搜索历史"), false);
             typeFilter(launched, "筛选关键词、搜索范围或排序", "历史 标签");
             verify(locate(launched, exact("离线历史测试")) != null, "search history filter");
-            click(launched, exact("⚙  设置"), false);
+            click(launched, view -> view.getId() == R.id.nav_settings, false);
             await(() -> locate(launched, exact("搜索首图")) != null, "settings screen");
             screenshot(launched, "qa-settings.png");
             click(launched, exact("缓存管理"), true);
@@ -322,7 +330,7 @@ public final class ReaderSmoke extends Instrumentation {
             runOnMainSync(launched::finish);
             activity = (MainActivity) startActivitySync(intent);
             MainActivity reopened = activity;
-            click(reopened, exact("▤  书架"), false);
+            click(reopened, view -> view.getId() == R.id.nav_library, false);
             click(reopened, exact("离线验收样例 1"), true);
             await(() -> locate(reopened, exact("目录已就绪 · 点此缓存全册")) != null, "disk-only catalog after activity restart");
             click(reopened, exact("目录已就绪 · 点此缓存全册"), false);
@@ -351,6 +359,48 @@ public final class ReaderSmoke extends Instrumentation {
             if (document != null) context.getContentResolver().delete(document, null, null);
             if (activity != null) runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyPresentation(Context context) throws Exception {
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE, fixture.get("__dict__"));
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.clear("favorites");
+        store.clear("reading");
+        store.clear("offline");
+        store.recommendation(ReaderStore.Query.HOME);
+        store.previews(false);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> locate(activity, exact("离线验收样例 1")) != null, "browse tiles visible beneath the masthead");
+            verify(locate(activity, view -> view.getId() == R.id.nav_discover && view.isSelected()) != null,
+                    "discover selection missing");
+            screenshot(activity, "qa-large-discovery.png");
+            runOnMainSync(() -> {
+                View input = find(activity.getWindow().getDecorView(), view -> view instanceof EditText field
+                        && "名称、标签或 JM ID".contentEquals(field.getHint()));
+                if (input != null) input.requestFocus();
+            });
+            verify(locate(activity, exact("月流")) == null, "masthead occupies search space while typing");
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            verify(locate(activity, exact("还没有收藏")) != null
+                    && locate(activity, view -> view.getId() == R.id.nav_library && view.isSelected()) != null,
+                    "shelf layout or active navigation missing");
+            screenshot(activity, "qa-large-library.png");
+            click(activity, exact("去发现"), false);
+            await(() -> locate(activity, exact("离线验收样例 1")) != null, "empty shelf can return to discovery");
+            click(activity, view -> view.getId() == R.id.nav_settings, false);
+            verify(locate(activity, exact("显示与阅读")) != null && locate(activity, exact("加载与存储")) != null
+                    && locate(activity, view -> view instanceof android.widget.Switch
+                    && "搜索首图".contentEquals(view.getContentDescription())) != null, "settings groups or cover switch missing");
+            screenshot(activity, "qa-large-settings.png");
+        } finally { runOnMainSync(activity::finish); }
     }
 
     private void verifyStoragePressure(Context context) throws Exception {
@@ -582,7 +632,7 @@ public final class ReaderSmoke extends Instrumentation {
                     "offline task lost after process restart");
             MainActivity reopened = (MainActivity) startActivitySync(intent);
             try {
-                click(reopened, exact("▤  书架"), false);
+                click(reopened, view -> view.getId() == R.id.nav_library, false);
                 click(reopened, exact("离线"), false);
                 await(() -> locate(reopened, exact("可离线阅读 · 4 页")) != null, "verified offline book after force-stop");
                 typeFilter(reopened, "筛选标题、标签或 JM ID", "does not exist");
@@ -593,7 +643,7 @@ public final class ReaderSmoke extends Instrumentation {
                         && Math.abs(fraction(reopened) - .42f) < .035f, "chapter and in-page offset after process restart");
                 verify(last.isFile(), "idle expiry removed explicitly saved offline data");
                 click(reopened, exact("‹"), false);
-                click(reopened, exact("⌕  发现"), false);
+                click(reopened, view -> view.getId() == R.id.nav_discover, false);
                 click(reopened, exact("继续阅读 · 离线验收样例 1"), false);
                 await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
                         "home continue reading");
@@ -657,7 +707,7 @@ public final class ReaderSmoke extends Instrumentation {
         } finally { runOnMainSync(opened::finish); }
         MainActivity resumed = (MainActivity) startActivitySync(intent);
         try {
-            click(resumed, exact("▤  书架"), false);
+            click(resumed, view -> view.getId() == R.id.nav_library, false);
             click(resumed, exact("离线"), false);
             await(() -> locate(resumed, exact("可离线阅读 · 4 页")) != null, "offline download resumed after reopening");
             verify(last.isFile() && new File(cacheRoot, "1/PAGES/p-103-1.png").length() > 3, "offline run repaired corrupt cache");

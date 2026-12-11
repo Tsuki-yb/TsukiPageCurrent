@@ -259,7 +259,7 @@ final class PageStrip extends RecyclerView {
             caption.setEllipsize(TextUtils.TruncateAt.END);
             caption.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             details = new TextView(getContext());
-            details.setTextColor(0xffe1e8f3);
+            details.setTextColor(0xffe7def3);
             details.setTextSize(columns == 1 ? 12 : 11);
             details.setMaxLines(1);
             details.setEllipsize(TextUtils.TruncateAt.END);
@@ -267,10 +267,10 @@ final class PageStrip extends RecyclerView {
             textOverlay.setOrientation(LinearLayout.VERTICAL);
             textOverlay.addView(caption);
             textOverlay.addView(details);
-            int inset = columns == 1 ? 18 : 8;
-            textOverlay.setPadding(dp(inset), dp(showImages ? 20 : 6), dp(inset), dp(9));
+            int inset = columns == 1 ? 18 : 9;
+            textOverlay.setPadding(dp(inset), dp(showImages ? 27 : 6), dp(inset), dp(10));
             textOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x00000000, 0xcc101318, 0xf5101318}));
+                    new int[]{0x00111019, 0xd0111019, 0xfa111019}));
             FrameLayout.LayoutParams captionParams = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
             root.addView(textOverlay, captionParams);
@@ -300,7 +300,7 @@ final class PageStrip extends RecyclerView {
             details.setText(tile.detail());
             details.setVisibility(tile.detail().isEmpty() ? GONE : VISIBLE);
             root.setContentDescription(browse ? tile.title() + " " + tile.detail() : tile.label());
-            root.setBackgroundColor(browse ? (position % 2 == 0 ? 0xff202631 : 0xff252b37) : Color.BLACK);
+            root.setBackgroundColor(browse ? MainActivity.PANEL : Color.BLACK);
             paint(position);
         }
 

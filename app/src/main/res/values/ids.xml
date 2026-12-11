@@ -1,3 +1,6 @@
 <resources>
     <item type="id" name="discover_order" />
+    <item type="id" name="nav_discover" />
+    <item type="id" name="nav_library" />
+    <item type="id" name="nav_settings" />
 </resources>
