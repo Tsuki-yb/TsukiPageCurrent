@@ -371,6 +371,18 @@ public final class ReaderSmoke extends Instrumentation {
                 await(() -> firstPage(reopened) == 2 && displayedBitmap(reopened, 2) != null
                         && Math.abs(fraction(reopened) - .42f) < .035f, "chapter and in-page offset after process restart");
                 verify(last.isFile(), "idle expiry removed explicitly saved offline data");
+                click(reopened, exact("‹"), false);
+                click(reopened, exact("⌕  发现"), false);
+                click(reopened, exact("继续阅读 · 离线验收样例 1"), false);
+                await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
+                        "home continue reading");
+                click(reopened, exact("离线验收样例 1"), false);
+                selectDialogItem("按作者或标签搜索");
+                selectDialogItem("标签 · QA");
+                await(() -> locate(reopened, exact("标签 ▾")) != null, "tag search opened from reader");
+                runOnMainSync(reopened::onBackPressed);
+                await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
+                        "back to the original page from metadata search");
             } finally { runOnMainSync(reopened::finish); }
             return;
         }
@@ -526,6 +538,8 @@ public final class ReaderSmoke extends Instrumentation {
         store.columns(1);
         store.readerAhead(-1);
         store.recommendation(ReaderStore.Query.HOME);
+        store.clear("offline");
+        new ResultCache(new File(context.getCacheDir(), "result-pages")).clear();
         File root = new File(context.getFilesDir(), "book-cache");
         BookCache disk = new BookCache(root, new File(context.getCacheDir(), "pages"), 30);
         disk.clear(null, null);
