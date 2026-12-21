@@ -11,7 +11,7 @@ final class LocalFilter {
         terms = value.isEmpty() ? new String[0] : value.split("\\s+");
     }
 
-    private static String normalize(String value) {
+    static String normalize(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
     }
 

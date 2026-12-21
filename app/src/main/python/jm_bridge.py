@@ -121,26 +121,31 @@ def recommend(seeds_json, page, personal, activity_json="[]"):
             next_page |= page < ranked.page_count
         elif broaden is None:
             broaden = signal
-    if profile.candidates.keys() <= profile.excluded and not next_page and broaden is not None:
+    items = profile.ranked(personal)
+    if not items and not next_page and broaden is not None:
         try:
             ranked = collect(broaden, False)
             next_page = bool(len(ranked)) and page < ranked.page_count
+            items = profile.ranked(personal)
         except Exception as error:
             last_error = error
-    items = profile.ranked(personal)
     cache = {"queries": queries, "pool": profile.pool(), "complete": last_error is None}
     if items or (personal and next_page):
         return _json({"items": items, "next": page + 1 if personal and next_page else 0, "cache": cache})
     if personal:
         fallback = json.loads(search("", "all", "tf", "a", page))
         cache["popular"] = fallback["items"]
-        fallback["items"] = list(profile.unique(cache["popular"]))
+        fallback["items"], fallback["fallback"] = _rank_popular(profile, cache["popular"])
         fallback["cache"] = cache
-        fallback["fallback"] = True
         return _json(fallback)
     if last_error is not None:
         raise last_error
     return _json({"items": [], "next": 0})
+
+
+def _rank_popular(profile, popular):
+    matches = profile.rank_popular_matches(popular) if profile.weights else []
+    return (matches, False) if matches else (list(profile.unique(popular)), True)
 
 
 def rerank_recommendations(seeds_json, activity_json, personal, payload):
@@ -153,14 +158,13 @@ def rerank_recommendations(seeds_json, activity_json, personal, payload):
         return _json(page)
     profile.restore(cache["pool"])
     items = profile.ranked(personal)
-    fallback = not items and page.get("fallback", False)
-    if fallback:
-        popular = cache.get("popular", [])
-        items = profile.rank_popular_matches(popular)
-        fallback = not items
-        if fallback:
-            items = list(profile.unique(popular))
-    current = cache["complete"] and set(profile.queries()) == {tuple(query) for query in cache["queries"]}
+    fallback = False
+    if not items and "popular" in cache:
+        items, fallback = _rank_popular(profile, cache["popular"])
+    # A newly opened or saved book can exhaust a cached pool even when the
+    # query terms are unchanged. Allow a network refresh in that case.
+    current = (cache["complete"] and bool(items or page["next"])
+               and set(profile.queries()) == {tuple(query) for query in cache["queries"]})
     return _json({"items": items, "next": page["next"], "fallback": fallback, "current": current})
 
 

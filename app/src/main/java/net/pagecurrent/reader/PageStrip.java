@@ -33,7 +33,12 @@ import java.util.function.IntConsumer;
 
 final class PageStrip extends RecyclerView {
     record Tile(String title, String detail, String label, ReaderRepository.Media media) {}
-    interface Source { int size(); Tile tile(int position); }
+    interface Source {
+        int size();
+        Tile tile(int position);
+        default java.util.List<String> tags(int position) { return java.util.Collections.emptyList(); }
+        default void searchTag(String tag) {}
+    }
 
     private final ReaderRepository repo;
     private final Executor decoder;
@@ -243,6 +248,7 @@ final class PageStrip extends RecyclerView {
         final Artwork art;
         final TextView caption;
         final TextView details;
+        final TagStrip tags;
         final LinearLayout textOverlay;
         final TextView placeholder;
         int revision;
@@ -273,6 +279,11 @@ final class PageStrip extends RecyclerView {
             textOverlay.setOrientation(LinearLayout.VERTICAL);
             textOverlay.addView(caption);
             textOverlay.addView(details);
+            tags = browse ? new TagStrip(getContext(), source::searchTag) : null;
+            if (tags != null) {
+                tags.setPadding(0, dp(5), 0, 0);
+                textOverlay.addView(tags);
+            }
             int inset = columns == 1 ? 18 : 9;
             textOverlay.setPadding(dp(inset), dp(showImages ? 27 : 6), dp(inset), dp(10));
             textOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -304,6 +315,7 @@ final class PageStrip extends RecyclerView {
             textOverlay.setVisibility(browse ? VISIBLE : GONE);
             caption.setText(tile.title());
             details.setText(tile.detail());
+            if (tags != null) tags.bind(source.tags(position));
             details.setVisibility(tile.detail().isEmpty() ? GONE : VISIBLE);
             root.setContentDescription(browse ? tile.title() + " " + tile.detail() : tile.label());
             root.setBackgroundColor(browse ? MainActivity.PANEL : Color.BLACK);

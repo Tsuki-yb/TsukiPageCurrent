@@ -3,6 +3,7 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from itertools import chain
 
 
 GENERIC_TAGS = {"其他", "同人", "短篇", "单本", "單本", "单行本", "單行本",
@@ -25,7 +26,10 @@ def _authors(book):
 def _signals(book):
     result = {}
     for scope, field_name in FIELDS.items():
-        for label in book.get(field_name) or []:
+        labels = book.get(field_name) or []
+        for label in [labels] if isinstance(labels, str) else labels:
+            if not isinstance(label, str):
+                continue
             key = normalized(label)
             if key and not key.isdecimal() and (scope != "tag" or (len(key) >= 2 and key not in GENERIC_TAGS)):
                 result.setdefault((scope, key), label.strip())
@@ -46,24 +50,32 @@ def _merge_labels(first, second):
 @dataclass
 class Candidate:
     book: dict
-    matches: set = field(default_factory=set)
+    verified: set = field(default_factory=set)
     position: int = 0
+    inferred: set = field(default_factory=set)
+
+    def evidence(self):
+        # Results for another query can fill in a missing field. Once known,
+        # trust its contents over guesses made from the original search scope.
+        if not self.inferred:
+            return self.verified
+        present = {scope for scope, _ in self.verified}
+        return self.verified | {signal for signal in self.inferred if signal[0] not in present}
 
 
 class Recommendations:
     def __init__(self, seeds, activity=(), personal=False):
-        self.seeds = seeds
+        self.seeds = list(seeds)
         self.labels = {}
         self.support = defaultdict(dict)
         self.weights = Counter()
         self.interests = Counter()
-        self.engaged = set()
         self.candidates = {}
         self.excluded = {str(seed["id"]) for seed in seeds}
         # Favorites are stored newest first. Recency nudges the profile without
         # losing a theme that recurs across several older favorites.
         for index, seed in enumerate(seeds[:12]):
-            self._add_interest(seed, 1 - index / 24)
+            self._add_interest(seed, _signals(seed), 1 - index / 24)
         now = time.time() * 1000
 
         def recency(timestamp):
@@ -76,15 +88,20 @@ class Recommendations:
             strength = 0.24 * opening + 0.85 * reading
             if not strength:
                 continue
-            if reading:
-                self.engaged.add(str(book["id"]))
-            for signal in _signals(book):
-                self.interests[signal] += strength * WEIGHTS[signal[0]]
+            signals = _signals(book)
             if personal:
-                self._add_interest(book, strength)
+                # An accidental open suppresses a repeat only for a day, while
+                # a sustained read stays out for the lifetime of the signal.
+                if reading or (opening and now - book["opened"] < DAY_MS):
+                    self.seeds.append(book)
+                    self.excluded.add(str(book["id"]))
+                self._add_interest(book, signals, strength)
+            else:
+                for signal in signals:
+                    self.interests[signal] += strength * WEIGHTS[signal[0]]
 
-    def _add_interest(self, book, strength):
-        for signal, label in _signals(book).items():
+    def _add_interest(self, book, signals, strength):
+        for signal, label in signals.items():
             self.labels.setdefault(signal, label)
             weight = strength * WEIGHTS[signal[0]]
             book_id = str(book["id"])
@@ -122,16 +139,19 @@ class Recommendations:
                 previous[field_name] = _merge_labels(previous[field_name], book[field_name])
             previous["author"] = "、".join(_merge_labels(_authors(previous), _authors(book)))
             candidate.position = min(candidate.position, position)
-        candidate.matches.update(signals)
-        # Precise search can supply evidence when the result omits metadata.
-        candidate.matches.add(signal)
+        candidate.verified.update(signals)
+        if signal not in signals:
+            candidate.inferred.add(signal)
 
     def pool(self):
-        return [[entry.book, sorted(entry.matches), entry.position] for entry in self.candidates.values()]
+        return [[entry.book, sorted(entry.evidence()), entry.position] for entry in self.candidates.values()]
 
     def restore(self, pool):
-        self.candidates = {book["id"]: Candidate(book, {tuple(signal) for signal in matches}, position)
-                           for book, matches, position in pool}
+        self.candidates = {}
+        for book, matches, position in pool:
+            verified = set(_signals(book))
+            inferred = {tuple(signal) for signal in matches} - verified
+            self.candidates[book["id"]] = Candidate(book, verified, position, inferred)
 
     def rank_popular_matches(self, books):
         self.candidates = {book["id"]: Candidate(book, set(_signals(book)), position)
@@ -141,7 +161,7 @@ class Recommendations:
     def unique(self, books):
         titles = defaultdict(list)
         seen = set()
-        for book in (*self.seeds, *books):
+        for book in chain(self.seeds, books):
             if str(book["id"]) in seen:
                 continue
             seen.add(str(book["id"]))
@@ -155,35 +175,60 @@ class Recommendations:
                 matches.append(authors)
 
     def ranked(self, personal):
-        authors_seen = Counter()
         scores = {}
+        authors = {}
+        topics = {}
         for key, candidate in self.candidates.items():
             if key in self.excluded:
                 continue
-            matches = sorted(self.weights.keys() & candidate.matches)
+            evidence = candidate.evidence()
+            matches = sorted(self.weights.keys() & evidence)
             if not matches:
                 continue
-            similarity = sum(self.weights[signal] ** 0.5 for signal in matches)
-            score = similarity + 0.18 / (1 + candidate.position / 5)
+            # Give explicit matches priority over sparse search rows. Within
+            # each field use diminishing returns so long tag lists cannot
+            # overwhelm evidence from multiple independent fields.
+            fields = defaultdict(list)
+            strongest = 0
+            for signal in matches:
+                confidence = 1 if signal in candidate.verified else 0.7
+                value = self.weights[signal] ** 0.5 * confidence
+                fields[signal[0]].append(value)
+                if signal[0] != "author" and value > strongest:
+                    topics[key] = signal
+                    strongest = value
+            similarity = sum(value * discount for values in fields.values()
+                             for value, discount in zip(sorted(values, reverse=True), (1, 0.5, 0.25)))
+            score = similarity * (1 + 0.12 / (1 + candidate.position / 5))
             if personal:
-                score -= 0.25 if key in self.engaged else 0
+                authors[key] = [name for scope, name in candidate.verified if scope == "author"]
             else:
-                affinity = sum(self.interests[signal] ** 0.5 for signal in sorted(candidate.matches))
+                affinity = sum(self.interests[signal] ** 0.5 for signal in sorted(evidence))
                 score += 0.35 * affinity / (1 + affinity)
             scores[key] = score
         ordered = sorted(scores, key=lambda key: (-scores[key], key))
-        books = list(self.unique([self.candidates[key].book for key in ordered]))
+        books = list(self.unique(self.candidates[key].book for key in ordered))
         if not personal:
             return books[:5]
 
+        # Vary the first screenfuls even when author data is missing. Use
+        # relative discounts so one weak click cannot displace a strong match.
+        authors_seen = Counter()
+        topics_seen = Counter()
+
         def diversified_score(book):
-            repeated = max((authors_seen[normalized(author)] for author in _authors(book)), default=0)
-            return scores[book["id"]] - 0.22 * min(2, repeated)
+            key = book["id"]
+            repeated = max((authors_seen[name] for name in authors[key]), default=0)
+            similar = topics_seen[topics.get(key)]
+            return scores[key] / (1 + 0.20 * min(2, repeated) + 0.16 * min(2, similar))
 
         first = []
         for _ in range(min(12, len(books))):
             book = max(books, key=diversified_score)
             books.remove(book)
             first.append(book)
-            authors_seen.update(normalized(author) for author in _authors(book))
+            key = book["id"]
+            authors_seen.update(authors[key])
+            if key in topics:
+                topics_seen[topics[key]] += 1
         return first + books

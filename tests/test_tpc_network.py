@@ -11,6 +11,7 @@ def response(status, redirect=None):
     value = requests.Response()
     value.status_code = status
     value.url = "https://example.test/"
+    value.request = requests.Request("GET", value.url).prepare()
     value._content = b""
     value._content_consumed = True
     if redirect:

@@ -138,6 +138,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("filters")) {
+                verifyFilters(context);
+                result.putString("stream", "\nPASS filters: clickable tags, unions, intersections, pagination, shelf and saved searches\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("network")) {
                 verifyNetworkTransport(context);
                 result.putString("stream", "\nPASS network: Android HTTPS CONNECT route and connection error display\n");
@@ -239,7 +245,8 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("我已年满 18 岁，已阅读并继续"), false);
             verify(store.noticeAccepted(), "notice confirmation not recorded");
             await(() -> locate(launched, exact("离线验收样例 1")) != null, "recommendation cards");
-            verify(locate(launched, exact("作者：参考作者  ·  标签：QA")) != null, "search card automatically exposes metadata");
+            verify(locate(launched, exact("作者：参考作者")) != null && locate(launched, exact("QA")) != null,
+                    "search card exposes author and tag");
             File firstCover = new File(cacheRoot, "1/COVER/c-1.png");
             await(firstCover::isFile, "first preview");
             Bitmap cover = BitmapFactory.decodeFile(firstCover.getAbsolutePath());
@@ -265,14 +272,14 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("图片最多"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("点赞兜底")) != null, "personal recommendations without favorites");
-            typeFilter(launched, "名称、标签或 JM ID", "测试");
+            typeFilter(launched, "名称/标签/ID", "测试");
             click(launched, exact("最多点赞"), false);
             selectDialogItem("最新发布");
             await(() -> locate(launched, exact("最新发布")) != null, "staged keyword ordering");
             verify(locate(launched, exact("点赞兜底")) != null, "changing filters with typed keyword submitted it");
             click(launched, exact("搜索"), false);
             await(() -> locate(launched, exact("关键词命中 1")) != null, "keyword search after recommendation");
-            typeFilter(launched, "名称、标签或 JM ID", "");
+            typeFilter(launched, "名称/标签/ID", "");
             click(launched, view -> view.getId() == R.id.discover_order, false);
             selectDialogItem("最多点赞");
             await(() -> locate(launched, exact("离线验收样例 1")) != null, "return to recommendations");
@@ -288,7 +295,8 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("离线验收样例 1"), true);
             await(() -> locate(launched, exact("章节加载中 · 1 / 2")) != null, "first chapter shown before late chapters");
             await(() -> locate(launched, exact("目录已就绪 · 点此缓存全册")) != null, "ready to cache");
-            verify(locate(launched, exact("作者：QA  ·  标签：QA\n2 章  ·  JM 1")) != null, "reader metadata is visible without opening details");
+            verify(locate(launched, exact("作者：QA  ·  2 章  ·  JM 1")) != null && locate(launched, exact("QA")) != null,
+                    "reader metadata is visible without opening details");
             File lastPage = new File(cacheRoot, "1/PAGES/p-101-3.png");
             verify(!lastPage.exists(), "zero reader look-ahead loaded an unseen page");
             await(() -> new File(cacheRoot, "14/COVER/c-14.png").isFile(), "related cover prepared during reading");
@@ -591,7 +599,7 @@ public final class ReaderSmoke extends Instrumentation {
             screenshot(activity, "qa-large-discovery.png");
             runOnMainSync(() -> {
                 View input = find(activity.getWindow().getDecorView(), view -> view instanceof EditText field
-                        && "名称、标签或 JM ID".contentEquals(field.getHint()));
+                        && "名称/标签/ID".contentEquals(field.getHint()));
                 if (input != null) input.requestFocus();
             });
             verify(locate(activity, exact("月流")) == null, "masthead occupies search space while typing");
@@ -607,6 +615,115 @@ public final class ReaderSmoke extends Instrumentation {
                     && locate(activity, view -> view instanceof android.widget.Switch
                     && "搜索首图".contentEquals(view.getContentDescription())) != null, "settings groups or cover switch missing");
             screenshot(activity, "qa-large-settings.png");
+        } finally { runOnMainSync(activity::finish); }
+    }
+
+    private void verifyFilters(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.clear("favorites");
+        store.clear("reading");
+        store.clear("offline");
+        store.clear("queries");
+        store.columns(1);
+        store.previews(false);
+        store.recommendation(ReaderStore.Query.HOME);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        ReaderStore.Query legacy = ReaderStore.Query.read(new JSONObject().put("text", "旧记录").put("mode", "title"));
+        verify(legacy.filters().equals(SearchFilters.NONE), "old search history requires no migration");
+        store.remember(legacy);
+        SearchFilters combined = new SearchFilters(java.util.Arrays.asList("晨光", "海岸"), true,
+                java.util.Collections.singletonList("山"), "天", "夏", "夜", true, true);
+        ReaderStore.Query saved = new ReaderStore.Query("夏", "all", "mv", "w", combined);
+        store.remember(saved);
+        verify(saved.equals(new ReaderStore(context).searches().get(0)), "all filter fields survive a store reload");
+        store.forget(saved);
+        ReaderStore.Book both = new ReaderStore.Book("31", "两项命中", java.util.Arrays.asList("晨光", "海岸"), "夏天");
+        store.toggle(both);
+        store.remember(new ReaderStore.Progress(new ReaderStore.Book("35", "已读", both.tags()), 1, 10, 0));
+        verify(combined.hiddenIds(store).equals(new java.util.HashSet<>(java.util.Arrays.asList("31", "35"))),
+                "shelf exclusions should combine favorites and reading history");
+        store.clear("reading");
+        store.toggle(new ReaderStore.Book("32", "单项命中", java.util.Collections.singletonList("海岸")));
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject module = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", """
+                def search(keyword, mode, order, period, page):
+                    one = dict(id='30', title='晨光单项', tags=['晨光'], author='初夏')
+                    both = dict(id='31', title='两项命中', tags=['晨光', '海岸'], author='夏天')
+                    two = dict(id='32', title='海岸单项', tags=['海岸'], author='秋天')
+                    more = dict(id='33', title='下一页海岸', tags=['海岸'], author='冬天')
+                    if not keyword:
+                        return _json(dict(items=[both], next=0))
+                    if keyword == '翻页':
+                        return _json(dict(items=[one if page < 3 else both], next=page+1 if page < 3 else 0))
+                    assert mode == 'tag', (keyword, mode)
+                    if keyword == '晨光':
+                        assert page == 1
+                        return _json(dict(items=[one,both], next=0))
+                    assert keyword == '海岸'
+                    return _json(dict(items=[two,both] if page == 1 else [more], next=2 if page == 1 else 0))
+                """, module.get("__dict__"));
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> locate(activity, exact("两项命中")) != null, "initial tagged card");
+            selectDialogItem("晨光");
+            await(() -> locate(activity, exact("晨光单项")) != null, "direct tag query");
+            verify(store.searches().get(0).mode().equals("tag"), "tag scope was lost");
+            click(activity, exact("筛选"), false);
+            selectDialogItem("海岸");
+            selectDialogItem("应用");
+            await(() -> locate(activity, exact("海岸单项")) != null, "second tag contributes independent matches");
+            ReaderStore.Query any = store.searches().get(0);
+            verify(!any.filters().all() && any.filters().include().equals(both.tags()), "any-tag history");
+            screenshot(activity, "qa-filter-union.png");
+            click(activity, view -> view instanceof TextView text && text.getText().toString().startsWith("继续加载"), false);
+            await(() -> locate(activity, exact("已显示全部结果")) != null, "only second tag has another page");
+            runOnMainSync(() -> {
+                PageStrip list = (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
+                verify(list.getAdapter().getItemCount() == 4, "union should have four unique IDs");
+            });
+            click(activity, exact("已筛选"), false);
+            selectDialogItem("全部含有");
+            captureDialog(activity, "qa-filter-dialog.png");
+            selectDialogItem("应用");
+            await(() -> locate(activity, exact("两项命中")) != null && locate(activity, exact("晨光单项")) == null,
+                    "all-tag intersection");
+            ReaderStore.Query all = store.searches().get(0);
+            verify(all.filters().all() && all.filters().include().equals(both.tags()), "all-tag history");
+            typeFilter(activity, "名称/标签/ID", "翻页");
+            click(activity, exact("搜索"), false);
+            await(() -> locate(activity, exact("两项命中")) != null, "empty filtered pages advance to a match");
+            verify(store.searches().get(0).filters().equals(all.filters()), "keyword and filters preserved");
+            click(activity, exact("历史"), false);
+            captureDialog(activity, "qa-filter-history.png");
+            selectDialogItem(any.label());
+            await(() -> locate(activity, exact("海岸单项")) != null, "history restores multiple filters");
+            verify(store.searches().size() == 5 && store.searches().get(0).equals(any), "replay updates recency");
+            click(activity, exact("已筛选"), false);
+            selectDialogItem("重置");
+            await(() -> locate(activity, exact("推荐")) != null, "reset to ranking");
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            click(activity, exact("筛选"), false);
+            selectDialogItem("海岸");
+            selectDialogItem("晨光");
+            selectDialogItem("全部含有");
+            selectDialogItem("应用");
+            await(() -> locate(activity, exact("两项命中")) != null && locate(activity, exact("单项命中")) == null,
+                    "local shelf intersection");
+            click(activity, exact("海岸"), false);
+            await(() -> locate(activity, exact("海岸单项")) != null, "tag opens search from library");
+            click(activity, exact("历史"), false);
+            selectDialogItem("×");
+            await(() -> store.searches().size() == 5, "remove one history item");
+            selectDialogItem("清空");
+            selectDialogItem("确认");
+            await(() -> store.searches().isEmpty(), "clear query history");
+            verify(store.favorites().size() == 2, "clearing history should preserve favorites");
+            selectDialogItem("关闭");
         } finally { runOnMainSync(activity::finish); }
     }
 
@@ -750,10 +867,10 @@ public final class ReaderSmoke extends Instrumentation {
         MainActivity activity = (MainActivity) startActivitySync(intent);
         Uri document = null;
         try {
-            typeFilter(activity, "名称、标签或 JM ID", "slow-result");
+            typeFilter(activity, "名称/标签/ID", "slow-result");
             click(activity, exact("搜索"), false);
             await(() -> fixture.get("old_search_waiting").callAttr("is_set").toBoolean(), "older search occupied a worker");
-            typeFilter(activity, "名称、标签或 JM ID", "new-result");
+            typeFilter(activity, "名称/标签/ID", "new-result");
             click(activity, exact("搜索"), false);
             await(() -> locate(activity, exact("作品甲")) != null, "latest search rendered while old search was blocked");
             fixture.get("release_old_search").callAttr("set");
@@ -854,9 +971,7 @@ public final class ReaderSmoke extends Instrumentation {
                 click(reopened, exact("继续阅读 · 离线验收样例 1"), false);
                 await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
                         "home continue reading");
-                click(reopened, exact("离线验收样例 1"), false);
-                selectDialogItem("按作者或标签搜索");
-                selectDialogItem("标签 · QA");
+                click(reopened, exact("QA"), false);
                 await(() -> locate(reopened, exact("标签")) != null, "tag search opened from reader");
                 runOnMainSync(reopened::onBackPressed);
                 await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
@@ -1047,7 +1162,7 @@ public final class ReaderSmoke extends Instrumentation {
             selectDialogItem("本周");
             await(() -> firstResult(activity) != null && locate(activity, exact("最多浏览 · 本周")) != null,
                     750, "live weekly views");
-            typeFilter(activity, "名称、标签或 JM ID", liveAlbum);
+            typeFilter(activity, "名称/标签/ID", liveAlbum);
             click(activity, exact("全站"), false);
             selectDialogItem("JM ID");
             click(activity, exact("搜索"), false);
@@ -1105,7 +1220,7 @@ public final class ReaderSmoke extends Instrumentation {
                 && (!loadedCover || image.getDrawable() instanceof BitmapDrawable)) != null, 400, "live related card");
 
         click(activity, exact("‹"), false);
-        typeFilter(activity, "名称、标签或 JM ID", "");
+        typeFilter(activity, "名称/标签/ID", "");
         click(activity, exact("搜索"), false);
         click(activity, exact("最多浏览"), false);
         selectDialogItem("为你推荐");
@@ -1270,10 +1385,34 @@ public final class ReaderSmoke extends Instrumentation {
         return locals;
     }
 
+    private void captureDialog(Activity activity, String name) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) return;
+        await(() -> {
+            java.util.concurrent.atomic.AtomicBoolean shown = new java.util.concurrent.atomic.AtomicBoolean();
+            runOnMainSync(() -> {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (window != activity.getWindow().getDecorView() && window.hasWindowFocus()
+                            && window.getHeight() > 0) shown.set(true);
+                }
+            });
+            return shown.get();
+        }, "dialog ready for " + name);
+        screenshot(activity, name, true);
+    }
+
     private void screenshot(Activity activity, String name) throws Exception {
+        screenshot(activity, name, false);
+    }
+
+    private void screenshot(Activity activity, String name, boolean dialog) throws Exception {
         AtomicReference<Bitmap> captured = new AtomicReference<>();
         runOnMainSync(() -> {
             View content = activity.findViewById(android.R.id.content);
+            if (dialog && Build.VERSION.SDK_INT >= 29) {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (window.hasWindowFocus()) content = window;
+                }
+            }
             if (content.getWidth() == 0 || content.getHeight() == 0) return;
             Bitmap image = Bitmap.createBitmap(content.getWidth(), content.getHeight(), Bitmap.Config.ARGB_8888);
             content.draw(new Canvas(image));

@@ -41,7 +41,31 @@ final class ReaderStore {
         }
     }
 
-    record Query(String text, String mode, String order, String period) {
+    record Query(String text, String mode, String order, String period, SearchFilters filters) {
+        Query(String text, String mode, String order, String period) {
+            this(text, mode, order, period, SearchFilters.NONE);
+        }
+
+        boolean isHome() { return text.isEmpty() && !filters.active(); }
+        String label() { return text.isEmpty() ? filters.summary() : text; }
+
+        // A keyword narrows the source first. Without one, query tags directly so an
+        // OR search can also find books carrying only the second or later tag.
+        List<Query> sources() {
+            if (!text.isEmpty() || !filters.hasSearchTerm()) return Collections.singletonList(this);
+            List<Query> sources = new ArrayList<>();
+            for (String tag : filters.include()) {
+                sources.add(new Query(tag, "tag", order, period));
+                if (filters.all()) break;
+            }
+            if (sources.isEmpty()) {
+                boolean byAuthor = !filters.author().isEmpty();
+                sources.add(new Query(byAuthor ? filters.author() : filters.title(), byAuthor ? "author" : "title",
+                        order, period));
+            }
+            return sources;
+        }
+
         static final Query HOME = new Query("", "all", "tf", "a");
         static final String PERSONAL = "personal";
 
@@ -50,12 +74,15 @@ final class ReaderStore {
         }
 
         JSONObject json() throws JSONException {
-            return new JSONObject().put("text", text).put("mode", mode).put("order", order).put("period", period);
+            JSONObject data = new JSONObject().put("text", text).put("mode", mode).put("order", order).put("period", period);
+            if (filters.active()) data.put("filters", filters.json());
+            return data;
         }
 
         static Query read(JSONObject data) {
             return new Query(data.optString("text"), data.optString("mode", "all"),
-                    data.optString("order", "tf"), data.optString("period", "a"));
+                    data.optString("order", "tf"), data.optString("period", "a"),
+                    SearchFilters.read(data.optJSONObject("filters")));
         }
     }
 
@@ -162,7 +189,7 @@ final class ReaderStore {
     }
 
     void remember(Query query) {
-        if (query.text().trim().isEmpty()) return;
+        if (query.text().trim().isEmpty() && !query.filters().active()) return;
         List<Query> items = searches();
         items.remove(query);
         items.add(0, query);
