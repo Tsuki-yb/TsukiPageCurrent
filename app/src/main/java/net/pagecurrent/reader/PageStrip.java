@@ -3,8 +3,6 @@ package net.pagecurrent.reader;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -83,7 +81,11 @@ final class PageStrip extends RecyclerView {
         setItemAnimator(null);
         setItemViewCacheSize(3);
         setOverScrollMode(OVER_SCROLL_NEVER);
-        setBackgroundColor(browse ? MainActivity.BG : Color.BLACK);
+        setBackgroundColor(browse ? ReaderUi.PAPER : ReaderUi.NIGHT);
+        if (browse) {
+            setPadding(dp(12), 0, dp(12), 0);
+            setPreserveFocusAfterLayout(false);
+        }
         tiles = new Adapter<>() {
             @NonNull @Override public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
                 if (type == 1) {
@@ -105,6 +107,7 @@ final class PageStrip extends RecyclerView {
             @Override public int getItemCount() { return source.size() + (footer == null ? 0 : 1); }
             @Override public void onViewAttachedToWindow(@NonNull ViewHolder holder) {
                 if (holder instanceof Holder artwork && artwork.bound != NO_POSITION) artwork.paint(artwork.bound);
+                scheduleWindow();
             }
             @Override public void onViewRecycled(@NonNull ViewHolder holder) {
                 if (holder instanceof Holder artwork) artwork.recycle();
@@ -150,7 +153,12 @@ final class PageStrip extends RecyclerView {
         scrolledForward = false;
         return changed;
     }
-    int offset() { View view = layout.findViewByPosition(first()); return view == null ? 0 : view.getTop(); }
+    int offset() {
+        View view = layout.findViewByPosition(first());
+        if (view == null) return 0;
+        RecyclerView.LayoutParams params = (RecyclerView.LayoutParams) view.getLayoutParams();
+        return layout.getDecoratedTop(view) - params.topMargin - getPaddingTop();
+    }
     float pageFraction() {
         View view = layout.findViewByPosition(first());
         if (!ratios.containsKey(first()) || view == null || view.getHeight() == 0) return -1;
@@ -161,6 +169,7 @@ final class PageStrip extends RecyclerView {
     boolean consumeDrag() { boolean value = dragged; dragged = false; return value; }
 
     void jump(int position, int offset) {
+        stopScroll();
         anchorPosition = NO_POSITION;
         layout.scrollToPositionWithOffset(position, offset);
         scheduleWindow();
@@ -260,44 +269,51 @@ final class PageStrip extends RecyclerView {
         Holder() {
             super(new FrameLayout(getContext()));
             root = (FrameLayout) itemView;
-            root.setLayoutParams(new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            RecyclerView.LayoutParams frameParams = new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT);
+            if (browse) frameParams.setMargins(dp(4), dp(3), dp(4), dp(9));
+            root.setLayoutParams(frameParams);
             art = new Artwork(getContext());
             art.setScaleType(browse ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.FIT_XY);
-            root.addView(art, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-            caption = new TextView(getContext());
-            caption.setTextColor(Color.WHITE);
-            caption.setTextSize(columns == 1 ? 17 : 14);
+            art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+            FrameLayout artwork = browse ? new FrameLayout(getContext()) : root;
+            artwork.addView(art, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            placeholder = ReaderUi.text(getContext(), "", 13,
+                    browse ? ReaderUi.SECONDARY : ReaderUi.NIGHT_SECONDARY, false);
+            placeholder.setGravity(Gravity.CENTER);
+            placeholder.setPadding(dp(8), dp(8), dp(8), dp(8));
+            artwork.addView(placeholder, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+            caption = ReaderUi.text(getContext(), "", columns == 1 ? 18 : 15, ReaderUi.TEXT, true);
             caption.setMaxLines(2);
             caption.setEllipsize(TextUtils.TruncateAt.END);
-            caption.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            details = new TextView(getContext());
-            details.setTextColor(0xffe7def3);
-            details.setTextSize(columns == 1 ? 12 : 11);
+            details = ReaderUi.text(getContext(), "", 12, ReaderUi.SECONDARY, false);
             details.setMaxLines(1);
             details.setEllipsize(TextUtils.TruncateAt.END);
             textOverlay = new LinearLayout(getContext());
             textOverlay.setOrientation(LinearLayout.VERTICAL);
-            textOverlay.addView(caption);
-            textOverlay.addView(details);
             tags = browse ? new TagStrip(getContext(), source::searchTag) : null;
-            if (tags != null) {
-                tags.setPadding(0, dp(5), 0, 0);
+            if (browse) {
+                root.setBackground(ReaderUi.ripple(getContext(), ReaderUi.SURFACE, ReaderUi.RADIUS, 0));
+                root.setClipToOutline(true);
+                LinearLayout gallery = new LinearLayout(getContext());
+                gallery.setOrientation(LinearLayout.VERTICAL);
+                artwork.setBackgroundColor(ReaderUi.TONAL);
+                artwork.setVisibility(showImages ? VISIBLE : GONE);
+                gallery.addView(artwork, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
+                        LayoutParams.WRAP_CONTENT));
+                int inset = columns == 1 ? 13 : 8;
+                textOverlay.setPadding(dp(inset), dp(8), dp(inset), dp(7));
+                textOverlay.setMinimumHeight(dp(58));
+                textOverlay.addView(caption);
+                textOverlay.addView(details);
                 textOverlay.addView(tags);
-            }
-            int inset = columns == 1 ? 18 : 9;
-            textOverlay.setPadding(dp(inset), dp(showImages ? 27 : 6), dp(inset), dp(10));
-            textOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x00111019, 0xd0111019, 0xfa111019}));
-            FrameLayout.LayoutParams captionParams = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,
-                    LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-            root.addView(textOverlay, captionParams);
-            placeholder = new TextView(getContext());
-            placeholder.setTextSize(13);
-            placeholder.setTextColor(MainActivity.MUTED);
-            placeholder.setGravity(Gravity.CENTER);
-            placeholder.setPadding(dp(14), dp(10), dp(14), dp(10));
-            root.addView(placeholder, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT,
-                    LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                gallery.addView(textOverlay, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
+                        LayoutParams.WRAP_CONTENT));
+                root.addView(gallery, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            } else root.setBackgroundColor(Color.BLACK);
             root.setOnClickListener(view -> { if (bound != NO_POSITION) click.accept(bound); });
             textOverlay.setOnClickListener(view -> root.performClick());
             placeholder.setOnClickListener(view -> {
@@ -318,7 +334,6 @@ final class PageStrip extends RecyclerView {
             if (tags != null) tags.bind(source.tags(position));
             details.setVisibility(tile.detail().isEmpty() ? GONE : VISIBLE);
             root.setContentDescription(browse ? tile.title() + " " + tile.detail() : tile.label());
-            root.setBackgroundColor(browse ? MainActivity.PANEL : Color.BLACK);
             paint(position);
         }
 

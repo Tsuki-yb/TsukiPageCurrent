@@ -1,9 +1,6 @@
 package net.pagecurrent.reader;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -17,11 +14,17 @@ import java.util.function.Consumer;
 final class TagStrip extends HorizontalScrollView {
     private final LinearLayout row;
     private final Consumer<String> action;
+    private final boolean dark;
     private List<String> tags = Collections.emptyList();
 
     TagStrip(Context context, Consumer<String> action) {
+        this(context, action, false);
+    }
+
+    TagStrip(Context context, Consumer<String> action, boolean dark) {
         super(context);
         this.action = action;
+        this.dark = dark;
         setHorizontalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_NEVER);
         row = new LinearLayout(context);
@@ -42,13 +45,13 @@ final class TagStrip extends HorizontalScrollView {
             chip.setTextSize(12);
             chip.setGravity(Gravity.CENTER);
             chip.setSingleLine(true);
-            chip.setMinWidth(dp(44));
+            chip.setMinWidth(dp(48));
             chip.setPadding(dp(11), 0, dp(11), 0);
             chip.setContentDescription("搜索标签 " + tag);
             chip.setFocusable(true);
             chip.setOnClickListener(view -> action.accept(tag));
             style(chip, false);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(36));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(44));
             params.setMarginEnd(dp(6));
             row.addView(chip, params);
         }
@@ -67,11 +70,12 @@ final class TagStrip extends HorizontalScrollView {
 
     private void style(TextView chip, boolean active) {
         chip.setSelected(active);
-        chip.setTextColor(active ? MainActivity.BG : MainActivity.VIOLET);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(active ? MainActivity.GREEN : 0xff353045);
-        shape.setCornerRadius(dp(14));
-        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), shape, null));
+        int fill = active ? (dark ? ReaderUi.NIGHT_ACCENT : ReaderUi.PRIMARY)
+                : (dark ? ReaderUi.NIGHT_TONAL : ReaderUi.TONAL);
+        int ink = active ? (dark ? ReaderUi.NIGHT : ReaderUi.ON_PRIMARY)
+                : (dark ? ReaderUi.NIGHT_ACCENT : ReaderUi.PRIMARY);
+        chip.setTextColor(ink);
+        chip.setBackground(ReaderUi.ripple(getContext(), fill, 9, 0));
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

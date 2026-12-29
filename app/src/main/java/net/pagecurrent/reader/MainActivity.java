@@ -7,7 +7,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
@@ -50,15 +49,15 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
-    static final int BG = 0xff111019;
-    static final int PANEL = 0xff1e1b2a;
-    static final int STROKE = 0xff3a344b;
-    static final int MUTED = 0xffb0a9c0;
-    static final int INK = 0xfff6f2fc;
-    static final int GREEN = 0xffd4f49c;
-    static final int VIOLET = 0xffd6c7ff;
-    private static final int SURFACE_LOW = 0xff171521;
-    private static final int SELECTED = 0xff353045;
+    static final int BG = ReaderUi.PAPER;
+    static final int PANEL = ReaderUi.SURFACE;
+    static final int STROKE = ReaderUi.OUTLINE;
+    static final int MUTED = ReaderUi.SECONDARY;
+    static final int INK = ReaderUi.TEXT;
+    static final int GREEN = ReaderUi.PRIMARY;
+    static final int VIOLET = ReaderUi.PRIMARY;
+    private static final int SURFACE_LOW = ReaderUi.TONAL;
+    private static final int SELECTED = ReaderUi.ACTIVE;
     private static final String[] MODES = {"all", "title", "tag", "author", "work", "character", "id"};
     private static final String[] MODE_NAMES = {"全站", "名称", "标签", "作者", "作品", "角色", "JM ID"};
     private static final String[] ORDERS = {"tf", "mr", "mv", "mp", ReaderStore.Query.PERSONAL};
@@ -148,6 +147,7 @@ public final class MainActivity extends Activity {
     private LinearLayout readerMetadata;
     private android.widget.ProgressBar readerProgress;
     private android.widget.ProgressBar discoveryLoading;
+    private TextView discoveryEmpty;
     private int discoveryWidth;
     private int discoveryHeight;
     private LinearLayout relatedPanel;
@@ -209,16 +209,19 @@ public final class MainActivity extends Activity {
     private void welcome() {
         reset("welcome");
         LinearLayout column = panelScroll();
-        LinearLayout introduction = insetColumn(19, 16, 16);
-        introduction.setGravity(Gravity.CENTER_VERTICAL);
-        introduction.setMinimumHeight(dp(126));
-        introduction.addView(label(getString(R.string.brand_chinese), 42, INK, true));
-        introduction.addView(label(getString(R.string.brand_full_name), 12, VIOLET, true));
-        column.addView(lunarPanel(introduction));
-        gap(column, 22);
-        column.addView(label(getString(R.string.welcome_age), 15, MUTED, false));
+        LinearLayout cover = insetColumn(24, 24, 24);
+        cover.setBackground(shape(ReaderUi.PRIMARY, ReaderUi.RADIUS, 0));
+        ImageView emblem = icon(R.drawable.tpc_splash_emblem, ReaderUi.ON_PRIMARY);
+        cover.addView(emblem, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        gap(cover, 10);
+        cover.addView(label(getString(R.string.brand_chinese), 38, ReaderUi.ON_PRIMARY, true));
+        cover.addView(label(getString(R.string.brand_full_name), 15, ReaderUi.ON_PRIMARY_SECONDARY, false));
+        column.addView(cover);
+        gap(column, 20);
+        column.addView(label(getString(R.string.welcome_age), 15, INK, false));
         gap(column, 16);
         addCard(column, getString(R.string.license_title), getString(R.string.license_notice), this::showLicense);
+        gap(column, 12);
         column.addView(button(getString(R.string.welcome_accept), true, () -> {
             store.acceptNotice(); offline.active(true); discover(); loadSearch(true);
         }));
@@ -230,19 +233,16 @@ public final class MainActivity extends Activity {
         reset("discover");
         discoveryWidth = getResources().getConfiguration().screenWidthDp;
         discoveryHeight = getResources().getConfiguration().screenHeightDp;
-        LinearLayout header = insetColumn(18, 12, 10);
-        root.addView(header);
+        LinearLayout titleBar = pageBar(getString(R.string.brand_chinese),
+                backStack.isEmpty() ? null : this::onBackPressed);
+        root.addView(titleBar);
+        LinearLayout header = insetColumn(16, 10, 6);
+        int catalogueWidth = store.columns() == 1 ? 590 : 920;
+        root.addView(centered(header, catalogueWidth));
         View masthead = discoveryMasthead();
-        header.addView(masthead);
-        gap(header, 9);
         LinearLayout inputRow = row();
         inputRow.setPadding(dp(12), dp(4), dp(4), dp(4));
-        if (!backStack.isEmpty()) {
-            TextView back = button("‹", false, this::onBackPressed);
-            back.setContentDescription("返回");
-            inputRow.addView(back, new LinearLayout.LayoutParams(dp(42), dp(44)));
-        }
-        inputRow.setBackground(shape(PANEL, 21, STROKE));
+        inputRow.setBackground(shape(PANEL, ReaderUi.RADIUS, STROKE));
         inputRow.addView(icon(R.drawable.ic_search, MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
         EditText input = new EditText(this);
         input.setSingleLine(true);
@@ -272,12 +272,16 @@ public final class MainActivity extends Activity {
         TextView history = button("历史", false, this::searchHistory);
         history.setContentDescription("搜索历史");
         history.setTextSize(13);
+        history.setSingleLine(true);
+        history.setPadding(0, 0, 0, 0);
         history.setTextColor(VIOLET);
         history.setBackground(touch(Color.TRANSPARENT, 14, 0));
-        inputRow.addView(history, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        inputRow.addView(history, new LinearLayout.LayoutParams(dp(54), dp(48)));
         inputRow.addView(button("搜索", true, () -> submit(input)), new LinearLayout.LayoutParams(dp(60), dp(48)));
-        input.setOnFocusChangeListener((view, focused) ->
-                masthead.setVisibility(focused ? View.GONE : View.VISIBLE));
+        input.setOnFocusChangeListener((view, focused) -> {
+            titleBar.setVisibility(focused ? View.GONE : View.VISIBLE);
+            if (masthead != null) masthead.setVisibility(focused ? View.GONE : View.VISIBLE);
+        });
         input.setOnEditorActionListener((view, action, event) -> {
             if (action == EditorInfo.IME_ACTION_SEARCH || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                     && event.getAction() == KeyEvent.ACTION_DOWN)) { submit(input); return true; }
@@ -323,9 +327,13 @@ public final class MainActivity extends Activity {
             tools.addView(filters, weight());
             header.addView(tools);
         } else header.addView(filters);
-        gap(header, 4);
+        if (masthead != null) {
+            gap(header, 10);
+            header.addView(masthead);
+        }
+        gap(header, 6);
         LinearLayout summary = row();
-        summary.addView(label(query.isHome() ? "推荐" : "搜索结果", 18, INK, true));
+        summary.addView(label(query.isHome() ? "推荐" : "搜索结果", 21, INK, true));
         space(summary, 10);
         discoverNote = label(discoverNote(), 12, VIOLET, true);
         discoverNote.setMaxLines(2);
@@ -347,16 +355,21 @@ public final class MainActivity extends Activity {
         }, true, store.previews(), store.columns(), store.columns() * store.previewRows(),
                 position -> openBook(results.get(position)), this::discoveryWindow);
         FrameLayout catalogue = new FrameLayout(this);
-        catalogue.addView(strip, new FrameLayout.LayoutParams(-1, -1));
+        catalogue.addView(strip, new FrameLayout.LayoutParams(contentWidth(catalogueWidth), -1, Gravity.CENTER));
         discoveryLoading = new android.widget.ProgressBar(this);
         discoveryLoading.setIndeterminateTintList(ColorStateList.valueOf(VIOLET));
         discoveryLoading.setContentDescription("正在加载作品");
         catalogue.addView(discoveryLoading, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
+        discoveryEmpty = label("", 16, MUTED, true);
+        discoveryEmpty.setGravity(Gravity.CENTER);
+        discoveryEmpty.setPadding(dp(16), dp(16), dp(16), dp(16));
+        catalogue.addView(discoveryEmpty, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         root.addView(catalogue, flexible());
         paging = label("", 13, MUTED, false);
         paging.setGravity(Gravity.CENTER);
         paging.setPadding(dp(12), dp(8), dp(12), dp(8));
-        paging.setBackground(touch(SURFACE_LOW, 0, 0));
+        paging.setMinHeight(dp(40));
+        paging.setBackground(touch(PANEL, 0, 0));
         paging.setOnClickListener(view -> {
             if (pendingRefresh != null) {
                 ReaderRepository.SearchPage page = pendingRefresh;
@@ -377,54 +390,36 @@ public final class MainActivity extends Activity {
     }
 
     private View discoveryMasthead() {
-        boolean compact = discoveryHeight < 420;
-        List<ReaderStore.Progress> history = query.isHome() ? store.reading() : java.util.Collections.emptyList();
-        if (!query.isHome() || (compact && history.isEmpty())) {
-            LinearLayout identity = row();
-            identity.addView(label(getString(R.string.brand_chinese), 24, INK, true));
-            identity.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            identity.addView(label(getString(R.string.brand_wordmark), 11, VIOLET, true));
-            return identity;
-        }
-        int inset = compact ? 4 : 10;
-        LinearLayout content = insetColumn(15, inset, inset);
-        content.setMinimumHeight(dp(compact ? 48 : 90));
-        content.setGravity(Gravity.CENTER_VERTICAL);
-        if (history.isEmpty()) {
-            content.addView(label(getString(R.string.brand_chinese), 32, INK, true));
-            TextView mark = label(getString(R.string.brand_wordmark), 11, VIOLET, true);
-            mark.setLetterSpacing(.18f);
-            content.addView(mark);
-            return lunarPanel(content);
-        }
+        if (!query.isHome()) return null;
+        List<ReaderStore.Progress> history = store.reading();
+        if (history.isEmpty()) return null;
         ReaderStore.Progress last = history.get(0);
-        TextView resume = label("继续阅读 · " + last.book().title(), 14, GREEN, true);
+        LinearLayout content = insetColumn(16, 8, 8);
+        content.setMinimumHeight(dp(discoveryHeight < 420 ? 52 : 74));
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        TextView resume = label("继续阅读 · " + last.book().title(), 16, ReaderUi.ON_PRIMARY, true);
         resume.setSingleLine(true);
         resume.setEllipsize(TextUtils.TruncateAt.END);
-        resume.setPadding(0, dp(3), 0, dp(2));
-        resume.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
-        TextView brand = label(getString(R.string.brand_chinese), 17, INK, true);
-        TextView page = label("第 " + (last.page() + 1) + " / " + last.total() + " 页", 11, VIOLET, false);
-        if (compact) {
-            LinearLayout line = row();
-            line.addView(brand);
-            space(line, 12);
-            line.addView(resume, weight());
-            space(line, 8);
-            line.addView(page);
-            content.addView(line);
-        } else {
-            content.addView(brand);
-            content.addView(resume, new LinearLayout.LayoutParams(-1, -2));
-            content.addView(page);
-        }
+        content.addView(resume, new LinearLayout.LayoutParams(-1, -2));
+        TextView page = label("第 " + (last.page() + 1) + " / " + last.total() + " 页",
+                12, ReaderUi.ON_PRIMARY_SECONDARY, false);
+        content.addView(page);
+        android.widget.ProgressBar progress = progressLine();
+        progress.setMax(Math.max(1, last.total()));
+        progress.setProgress(last.page() + 1);
+        progress.setProgressTintList(ColorStateList.valueOf(ReaderUi.ON_PRIMARY));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(0x66ffffff));
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        gap(content, 5);
+        content.addView(progress, new LinearLayout.LayoutParams(dp(112), dp(2)));
         CoverThumbnail cover = new CoverThumbnail(last.book().id(), Math.max(1, discoveryWidth - 36), true);
-        FrameLayout banner = lunarPanel(content, cover);
-        banner.setForeground(touch(Color.TRANSPARENT, 22, 0));
+        FrameLayout banner = resumePanel(content, cover);
+        banner.setForeground(touch(Color.TRANSPARENT, ReaderUi.RADIUS, 0));
         banner.setOnClickListener(view -> openBook(last.book()));
-        banner.setContentDescription(resume.getText() + "，第 " + (last.page() + 1) + " 页");
-        resume.setOnClickListener(view -> banner.performClick());
+        banner.setFocusable(true);
+        banner.setContentDescription(resume.getText() + "，" + page.getText());
         resume.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return banner;
     }
 
@@ -432,9 +427,10 @@ public final class MainActivity extends Activity {
         TextView button = button(value.active() ? "已筛选" : "筛选", false, action);
         button.setTextSize(13);
         button.setMinWidth(dp(58));
-        button.setMinHeight(dp(40));
-        button.setTextColor(value.active() ? GREEN : VIOLET);
-        button.setBackground(touch(value.active() ? SELECTED : SURFACE_LOW, 14, value.active() ? GREEN : STROKE));
+        button.setMinHeight(dp(48));
+        button.setTextColor(value.active() ? ReaderUi.ON_PRIMARY : VIOLET);
+        button.setBackground(touch(value.active() ? VIOLET : SELECTED, ReaderUi.RADIUS, 0));
+        addButtonIcon(button, R.drawable.ic_filter, value.active() ? ReaderUi.ON_PRIMARY : VIOLET);
         button.setContentDescription(value.active() ? "修改筛选，" + value.summary() : "筛选作品");
         return button;
     }
@@ -522,7 +518,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout entries = insetColumn(16, 8, 4);
         scroll.addView(entries);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("搜索历史").setView(scroll)
+        AlertDialog dialog = dialog().setTitle("搜索历史").setView(scroll)
                 .setNegativeButton("关闭", null)
                 .setPositiveButton("查看全部", (d, which) -> navigate(() -> {
                     libraryTab = "queries";
@@ -669,6 +665,8 @@ public final class MainActivity extends Activity {
     private void updatePaging() {
         if (!screen.equals("discover") || paging == null) return;
         discoveryLoading.setVisibility(searching && results.isEmpty() ? View.VISIBLE : View.GONE);
+        discoveryEmpty.setVisibility(!searching && results.isEmpty() ? View.VISIBLE : View.GONE);
+        discoveryEmpty.setText(searchFailed ? "暂时无法加载作品" : next != 0 ? "当前批次无匹配" : "暂无作品");
         discoverNote.setText(discoverNote());
         if (pendingRefresh != null) paging.setText("推荐或搜索结果有更新 · 点此刷新");
         else if (searching && showingSnapshot) paging.setText("正在刷新 · 已显示上次结果");
@@ -712,12 +710,9 @@ public final class MainActivity extends Activity {
 
     private void library() {
         reset("library");
-        LinearLayout column = panelScroll();
-        ((ScrollView) column.getParent()).setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
-            for (CoverThumbnail cover : favoriteCovers) syncFavoriteCover(cover);
-        });
-        column.addView(label("我的书架", 30, INK, true));
-        gap(column, 16);
+        root.addView(pageBar("我的书架", null));
+        LinearLayout column = insetColumn(16, 6, 6);
+        root.addView(centered(column, 760));
         LinearLayout tabs = row();
         tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
         String[] keys = {"favorites", "reading", "queries", "offline"};
@@ -741,7 +736,7 @@ public final class MainActivity extends Activity {
         android.widget.HorizontalScrollView tabStrip = new android.widget.HorizontalScrollView(this);
         tabStrip.setFillViewport(true);
         tabStrip.setHorizontalScrollBarEnabled(false);
-        tabStrip.setBackground(shape(SURFACE_LOW, 18, STROKE));
+        tabStrip.setBackground(shape(PANEL, ReaderUi.RADIUS, STROKE));
         tabStrip.setClipToOutline(true);
         tabStrip.addView(tabs, new FrameLayout.LayoutParams(-2, -2));
         column.addView(tabStrip);
@@ -774,8 +769,11 @@ public final class MainActivity extends Activity {
             }));
             column.addView(options);
         }
-        gap(column, 10);
-        column.addView(entries);
+        LinearLayout content = panelScroll(6);
+        ((ScrollView) content.getParent()).setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            for (CoverThumbnail cover : favoriteCovers) syncFavoriteCover(cover);
+        });
+        content.addView(entries);
         renderLibrary(entries, libraryFilters.getOrDefault(libraryTab, ""));
         nav("library");
         restorePanelPosition();
@@ -792,7 +790,7 @@ public final class MainActivity extends Activity {
 
     private void addTags(LinearLayout parent, ReaderStore.Book book) {
         if (book.tags().isEmpty()) return;
-        TagStrip tags = new TagStrip(this, this::searchTag);
+        TagStrip tags = new TagStrip(this, this::searchTag, screen.equals("reader"));
         tags.bind(book.tags());
         tags.setPadding(0, dp(5), 0, 0);
         parent.addView(tags);
@@ -808,7 +806,7 @@ public final class MainActivity extends Activity {
         int count = 0;
         if (libraryTab.equals("favorites")) {
             List<ReaderStore.Book> books = store.favorites();
-            if (books.isEmpty() && !filtered) emptyShelf(column, "还没有收藏", "在作品阅读页点亮星标，即可收藏。");
+            if (books.isEmpty() && !filtered) emptyShelf(column, "还没有收藏", "点按阅读页右上角的书签图标即可收藏。");
             for (ReaderStore.Book book : books) {
                 if (!matchesBook(filter, book) || !advanced.matches(book)) continue;
                 count++;
@@ -897,12 +895,12 @@ public final class MainActivity extends Activity {
 
     private LinearLayout favoriteCard(LinearLayout parent, ReaderStore.Book book, String summary) {
         LinearLayout card = row();
-        card.setPadding(dp(9), dp(8), dp(12), dp(8));
-        card.setBackground(touch(PANEL, 19, STROKE));
+        card.setPadding(dp(10), dp(10), dp(12), dp(10));
+        card.setBackground(touch(PANEL, ReaderUi.RADIUS, 0));
         card.setFocusable(true);
         card.setOnClickListener(view -> openBook(book));
-        CoverThumbnail cover = new CoverThumbnail(book.id(), 48, false);
-        card.addView(cover, new LinearLayout.LayoutParams(dp(48), dp(70)));
+        CoverThumbnail cover = new CoverThumbnail(book.id(), 58, false);
+        card.addView(cover, new LinearLayout.LayoutParams(dp(58), dp(84)));
         favoriteCovers.add(cover);
         cover.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 syncFavoriteCover(cover));
@@ -956,13 +954,13 @@ public final class MainActivity extends Activity {
             picture.setId(resume ? R.id.resume_cover : R.id.favorite_cover);
             picture.setTag(id);
             picture.setBackgroundColor(SURFACE_LOW);
-            picture.setScaleType(resume ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
             picture.setVisibility(GONE);
             addView(picture, new FrameLayout.LayoutParams(-1, -1));
             if (resume) {
                 View shade = new View(MainActivity.this);
                 shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                        new int[]{0xf0100e1c, 0xc0100e1c, 0x1a100e1c}));
+                        new int[]{0xf014295e, 0xe014295e, 0x6614295e}));
                 addView(shade, new FrameLayout.LayoutParams(-1, -1));
             }
         }
@@ -998,16 +996,18 @@ public final class MainActivity extends Activity {
     }
 
     private void emptyShelf(LinearLayout column, String title, String summary) {
-        LinearLayout content = insetColumn(16, 19, 19);
-        content.setMinimumHeight(dp(100));
-        content.addView(label(title, 19, INK, true));
-        TextView hint = label(summary, 13, INK, false);
-        hint.setMaxWidth(dp(Math.max(160, getResources().getConfiguration().screenWidthDp * 3 / 5)));
-        gap(content, 7);
-        content.addView(hint, new LinearLayout.LayoutParams(-2, -2));
-        column.addView(lunarPanel(content));
-        gap(column, 10);
-        column.addView(button("去发现", false, () -> navigate(this::returnToDiscover)));
+        LinearLayout content = insetColumn(18, 22, 20);
+        content.setBackground(shape(SURFACE_LOW, ReaderUi.RADIUS, 0));
+        ImageView symbol = icon(R.drawable.ic_library, VIOLET);
+        content.addView(symbol, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        gap(content, 12);
+        content.addView(label(title, 20, INK, true));
+        gap(content, 5);
+        content.addView(label(summary, 14, MUTED, false));
+        gap(content, 16);
+        content.addView(button("去发现", true, () -> navigate(this::returnToDiscover)),
+                new LinearLayout.LayoutParams(dp(112), -2));
+        column.addView(content);
     }
 
     private void offlineChanged() {
@@ -1045,7 +1045,7 @@ public final class MainActivity extends Activity {
 
     private void offlineActions(ReaderStore.Book book) {
         ReaderStore.Offline entry = offline.entry(book.id());
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("离线下载 · " + book.title())
+        AlertDialog.Builder dialog = dialog().setTitle("离线下载 · " + book.title())
                 .setNegativeButton("关闭", null);
         if (entry == null) {
             dialog.setMessage("保存目录和正文，可断网阅读。应用回到前台后会继续未完成的任务。")
@@ -1071,12 +1071,12 @@ public final class MainActivity extends Activity {
 
     private void settings() {
         reset("settings");
-        LinearLayout column = panelScroll();
-        column.addView(label("阅读设置", 30, INK, true));
+        root.addView(pageBar("阅读设置", null));
+        LinearLayout column = panelScroll(6);
         section(column, "显示与阅读");
         LinearLayout previews = row();
         previews.setPadding(dp(15), dp(12), dp(12), dp(12));
-        previews.setBackground(shape(PANEL, 19, STROKE));
+        previews.setBackground(shape(PANEL, ReaderUi.RADIUS, 0));
         LinearLayout previewText = insetColumn(0, 0, 0);
         previewText.addView(label("搜索首图", 16, INK, true));
         gap(previewText, 4);
@@ -1088,7 +1088,7 @@ public final class MainActivity extends Activity {
         toggle.setOnCheckedChangeListener((view, checked) -> store.previews(checked));
         previews.addView(toggle);
         column.addView(previews);
-        gap(column, 9);
+        gap(column, 3);
         String[] grids = {"一行 1 个", "一行 2 个", "一行 3 个"};
         addCard(column, "展示图大小  ·  " + grids[store.columns() - 1], "调整发现页网格。阅读正文仍保持全宽。",
                 () -> choose("展示图大小", grids, store.columns() - 1, selected -> {
@@ -1150,19 +1150,19 @@ public final class MainActivity extends Activity {
     }
 
     private void nav(String current) {
-        LinearLayout bar = row();
-        bar.setPadding(dp(12), dp(4), dp(12), dp(5));
-        bar.setBackgroundColor(SURFACE_LOW);
+        boolean expanded = getResources().getConfiguration().screenWidthDp >= 600;
+        LinearLayout bar = expanded ? insetColumn(6, 14, 10) : row();
+        if (!expanded) bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        bar.setBackgroundColor(PANEL);
         String[] destinations = {"discover", "library", "settings"};
         String[] titles = {"发现", "书架", "设置"};
         int[] icons = {R.drawable.ic_discover, R.drawable.ic_library, R.drawable.ic_settings};
         int[] navigationIds = {R.id.nav_discover, R.id.nav_library, R.id.nav_settings};
         Runnable[] actions = {this::returnToDiscover, this::library, this::settings};
         for (int position = 0; position < titles.length; position++) {
-            String destination = destinations[position];
             Runnable action = actions[position];
-            boolean selected = current.equals(destination);
-            LinearLayout item = insetColumn(0, 3, 2);
+            boolean selected = current.equals(destinations[position]);
+            LinearLayout item = insetColumn(0, 5, 5);
             item.setGravity(Gravity.CENTER);
             item.setMinimumHeight(dp(52));
             item.setId(navigationIds[position]);
@@ -1175,25 +1175,35 @@ public final class MainActivity extends Activity {
                     info.setClassName(android.widget.Button.class.getName());
                 }
             });
-            item.setBackground(touch(Color.TRANSPARENT, 15, 0));
-            FrameLayout iconPill = new FrameLayout(this);
-            iconPill.setBackground(shape(selected ? SELECTED : Color.TRANSPARENT, 15, 0));
-            iconPill.addView(icon(icons[position], selected ? VIOLET : MUTED),
-                    new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-            item.addView(iconPill, new LinearLayout.LayoutParams(dp(59), dp(29)));
-            TextView text = label(titles[position], 12, selected ? INK : MUTED, selected);
+            item.setBackground(touch(selected ? SELECTED : PANEL, ReaderUi.RADIUS, 0));
+            item.addView(icon(icons[position], selected ? VIOLET : MUTED),
+                    new LinearLayout.LayoutParams(dp(22), dp(22)));
+            TextView text = label(titles[position], 12, selected ? VIOLET : MUTED, selected);
             text.setGravity(Gravity.CENTER);
             text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(text);
             item.setOnClickListener(view -> {
                 if (!selected) { hideKeyboard(root); navigate(action); }
             });
-            bar.addView(item, weight());
+            if (position != 0) {
+                if (expanded) gap(bar, 8);
+                else space(bar, 8);
+            }
+            bar.addView(item, expanded ? new LinearLayout.LayoutParams(-1, -2) : weight());
         }
         View rule = new View(this);
-        rule.setBackgroundColor(0xff2b263a);
-        root.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
-        root.addView(bar);
+        rule.setBackgroundColor(STROKE);
+        if (!expanded) {
+            root.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
+            root.addView(bar);
+            return;
+        }
+        frame.removeView(root);
+        LinearLayout shell = row();
+        shell.addView(bar, new LinearLayout.LayoutParams(dp(76), -1));
+        shell.addView(rule, new LinearLayout.LayoutParams(dp(1), -1));
+        shell.addView(root, new LinearLayout.LayoutParams(0, -1, 1));
+        frame.addView(shell, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private boolean discoveryNeedsRefresh() {
@@ -1228,7 +1238,7 @@ public final class MainActivity extends Activity {
         } catch (IOException missing) {
             text.append(getString(R.string.license_unavailable));
         }
-        new AlertDialog.Builder(this).setTitle(R.string.license_title).setMessage(text)
+        dialog().setTitle(R.string.license_title).setMessage(text)
                 .setPositiveButton("关闭", null).show();
     }
 
@@ -1238,11 +1248,8 @@ public final class MainActivity extends Activity {
 
     private void cacheManager() {
         reset("cache");
+        root.addView(pageBar("缓存管理", this::onBackPressed));
         LinearLayout column = panelScroll();
-        column.addView(button("‹  返回", false, this::onBackPressed));
-        gap(column, 12);
-        column.addView(label("缓存管理", 28, INK, true));
-        gap(column, 8);
         TextView summary = label("正在读取缓存…", 13, MUTED, false);
         column.addView(summary);
         gap(column, 10);
@@ -1298,7 +1305,7 @@ public final class MainActivity extends Activity {
                     + Formatter.formatFileSize(this, entry.bytes()[position]);
         }
         actions[4] = "清理此作品的全部缓存";
-        new AlertDialog.Builder(this).setTitle(entry.book().title()).setItems(actions, (dialog, which) -> {
+        dialog().setTitle(entry.book().title()).setItems(actions, (dialog, which) -> {
             if (which == 0) openBook(entry.book());
             else confirm(actions[which] + "？", "不会删除收藏、观看历史或已导出的 PDF。",
                     () -> clearCache(entry.book().id(), which == 4 ? null : kinds[which - 1]));
@@ -1353,9 +1360,8 @@ public final class MainActivity extends Activity {
         plan = null; incoming = null;
         resumeAt = store.progress(book.id());
         reset("reader");
+        root.addView(pageBar("阅读", this::exitReader));
         LinearLayout column = panelScroll();
-        column.addView(button("‹  返回", false, this::exitReader));
-        gap(column, 18);
         column.addView(label("JM " + book.id(), 12, VIOLET, true));
         column.addView(label(book.title(), 25, INK, true));
         gap(column, 14);
@@ -1381,7 +1387,7 @@ public final class MainActivity extends Activity {
     private void retryBook(ReaderStore.Book book, Exception error) {
         String hint = networkHint(error);
         openingStatus.setText((hint.isEmpty() ? "来源未返回可阅读的正文" : hint) + " · 点此重新获取");
-        openingStatus.setTextColor(GREEN);
+        openingStatus.setTextColor(ReaderUi.NIGHT_ACCENT);
         openingStatus.setOnClickListener(view -> openBook(book, true));
     }
 
@@ -1499,24 +1505,25 @@ public final class MainActivity extends Activity {
         album = value;
         readerChrome = true;
         readerBar = row();
-        readerBar.setPadding(dp(10), dp(7), dp(10), dp(7));
-        readerBar.setBackgroundColor(SURFACE_LOW);
-        TextView back = button("‹", false, this::exitReader);
-        back.setContentDescription("返回");
-        readerBar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        space(readerBar, 9);
+        readerBar.setPadding(dp(8), dp(4), dp(10), dp(4));
+        readerBar.setBackgroundColor(ReaderUi.NIGHT_SURFACE);
+        readerBar.addView(backButton(this::exitReader), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        space(readerBar, 8);
         TextView title = label(album.book().title(), 15, INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setOnClickListener(view -> bookInfo());
         readerBar.addView(title, weight());
-        TextView favorite = button(store.favorite(album.book().id()) ? "★" : "☆", false, () -> {});
-        favorite.setContentDescription("切换收藏");
+        boolean saved = store.favorite(album.book().id());
+        android.widget.ImageButton favorite = iconButton(saved ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark,
+                ReaderUi.NIGHT_ACCENT, "切换收藏", () -> {});
+        favorite.setSelected(saved);
         favorite.setOnClickListener(view -> {
             store.toggle(album.book());
             personalDirty = true;
             boolean added = store.favorite(album.book().id());
-            favorite.setText(added ? "★" : "☆");
+            favorite.setImageResource(added ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark);
+            favorite.setSelected(added);
             toast(added ? "已收藏" : "已移出收藏");
         });
         readerBar.addView(favorite, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1526,7 +1533,7 @@ public final class MainActivity extends Activity {
         readerBar.addView(offlineButton, new LinearLayout.LayoutParams(dp(64), dp(48)));
         root.addView(readerBar);
         readerMetadata = insetColumn(14, 0, 6);
-        readerMetadata.setBackgroundColor(SURFACE_LOW);
+        readerMetadata.setBackgroundColor(ReaderUi.NIGHT_SURFACE);
         String metadata = metadataLine(value.book());
         String chaptersInfo = plan.parts().size() + " 章  ·  JM " + value.book().id();
         TextView info = label(metadata.isEmpty() ? chaptersInfo : metadata + "  ·  " + chaptersInfo, 12, MUTED, false);
@@ -1545,15 +1552,21 @@ public final class MainActivity extends Activity {
         }, false, true, 1, store.readerAhead() < 0 ? 2 : store.readerAhead(), position -> toggleChrome(), this::readerWindow);
         root.addView(strip, flexible());
         readerControls = insetColumn(12, 7, 7);
-        readerControls.setBackgroundColor(SURFACE_LOW);
+        readerControls.setBackgroundColor(ReaderUi.NIGHT_SURFACE);
         readerProgress = progressLine();
         readerProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         readerControls.addView(readerProgress, new LinearLayout.LayoutParams(-1, dp(3)));
         gap(readerControls, 4);
-        preloadStatus = label("正在准备全册…", 11, MUTED, false);
+        preloadStatus = label("正在准备全册…", 12, MUTED, false);
         preloadStatus.setGravity(Gravity.CENTER);
+        preloadStatus.setMinHeight(dp(48));
+        preloadStatus.setPadding(dp(8), dp(4), dp(8), dp(4));
+        preloadStatus.setBackground(touch(ReaderUi.NIGHT_TONAL, 10, 0));
+        addButtonIcon(preloadStatus, R.drawable.ic_download, ReaderUi.NIGHT_ACCENT);
+        preloadStatus.setFocusable(true);
         preloadStatus.setOnClickListener(view -> readerCacheActions());
         readerControls.addView(preloadStatus);
+        gap(readerControls, 6);
         LinearLayout actions = row();
         readingPosition = button("页码", false, this::jumpDialog);
         actions.addView(readingPosition, weight());
@@ -1561,8 +1574,8 @@ public final class MainActivity extends Activity {
         actions.addView(button("目录", false, this::chapters), weight());
         space(actions, 6);
         exportButton = button("保存 PDF", false, this::exportPdf);
-        exportButton.setTextColor(VIOLET);
-        exportButton.setBackground(touch(SELECTED, 15, 0));
+        exportButton.setTextColor(ReaderUi.NIGHT);
+        exportButton.setBackground(touch(ReaderUi.NIGHT_ACCENT, ReaderUi.RADIUS, 0));
         actions.addView(exportButton, weight());
         readerControls.addView(actions);
         root.addView(readerControls);
@@ -1627,7 +1640,7 @@ public final class MainActivity extends Activity {
 
     private void prepareRelated() {
         relatedFooter = insetColumn(18, 20, 20);
-        relatedFooter.setBackgroundColor(BG);
+        relatedFooter.setBackgroundColor(ReaderUi.NIGHT);
         relatedFooter.addView(label("相似作品", 22, INK, true));
         gap(relatedFooter, 10);
         relatedPanel = insetColumn(0, 0, 0);
@@ -1689,10 +1702,10 @@ public final class MainActivity extends Activity {
 
     private View relatedCard(ReaderRepository.Album current, ReaderStore.Book book) {
         LinearLayout card = insetColumn(8, 8, 8);
-        card.setBackground(touch(PANEL, 14, STROKE));
+        card.setBackground(touch(ReaderUi.NIGHT_SURFACE, ReaderUi.RADIUS, 0));
         ImageView artwork = new ImageView(this);
         artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        artwork.setBackgroundColor(BG);
+        artwork.setBackgroundColor(ReaderUi.NIGHT);
         artwork.setContentDescription("首图 · JM " + book.id());
         card.addView(artwork, new LinearLayout.LayoutParams(-1, dp(152)));
         gap(card, 6);
@@ -1750,7 +1763,7 @@ public final class MainActivity extends Activity {
 
     private void readerCacheActions() {
         if (preloadLowSpace) {
-            new AlertDialog.Builder(this).setTitle("存储空间不足")
+            dialog().setTitle("存储空间不足")
                     .setMessage("已缓存的内容会保留。腾出空间后可以继续缓存全册。")
                     .setNegativeButton("缓存管理", (dialog, which) -> openCacheManager())
                     .setPositiveButton("继续缓存", (dialog, which) -> restartPreload()).show();
@@ -1791,7 +1804,7 @@ public final class MainActivity extends Activity {
         EditText page = new EditText(this);
         page.setInputType(InputType.TYPE_CLASS_NUMBER);
         page.setHint("1–" + album.pages().size());
-        new AlertDialog.Builder(this).setTitle("跳转到页码").setView(page).setNegativeButton("取消", null)
+        dialog().setTitle("跳转到页码").setView(page).setNegativeButton("取消", null)
                 .setPositiveButton("跳转", (dialog, which) -> {
                     try {
                         int number = Integer.parseInt(page.getText().toString());
@@ -1812,7 +1825,7 @@ public final class MainActivity extends Activity {
                     + (missing.contains(index) && !retrying.contains(index) ? "加载失败，点此重试" : "加载中…")
                     : chapter.title() + "  ·  第 " + (chapter.start() + 1) + " 页";
         }
-        new AlertDialog.Builder(this).setTitle("全册目录").setItems(titles,
+        dialog().setTitle("全册目录").setItems(titles,
                 (dialog, which) -> {
                     for (ReaderRepository.Chapter chapter : album.chapters()) {
                         if (chapter.index() != which) continue;
@@ -1835,7 +1848,7 @@ public final class MainActivity extends Activity {
         }
         int authors = terms.size();
         for (String tag : book.tags()) { terms.add(tag); labels.add("标签 · " + tag); }
-        AlertDialog.Builder details = new AlertDialog.Builder(this)
+        AlertDialog.Builder details = dialog()
                 .setTitle(book.title() + "\nJM " + book.id() + "  ·  " + album.pages().size() + " 页")
                 .setNegativeButton("关闭", null);
         if (terms.isEmpty()) details.setMessage("暂无可搜索的作者或标签");
@@ -1986,7 +1999,7 @@ public final class MainActivity extends Activity {
             if (own) {
                 selectPdfDestination();
             } else {
-                new AlertDialog.Builder(this).setTitle("上一份 PDF 等待保存").setMessage(pdf.filename())
+                dialog().setTitle("上一份 PDF 等待保存").setMessage(pdf.filename())
                         .setNeutralButton("保存上一份", (dialog, which) -> selectPdfDestination())
                         .setNegativeButton("取消", null)
                         .setPositiveButton("生成当前作品", (dialog, which) -> {
@@ -2054,6 +2067,10 @@ public final class MainActivity extends Activity {
         if (anchor != null) restoreProgress(anchor);
         if (screen.equals("discover") && (config.screenWidthDp != discoveryWidth || config.screenHeightDp != discoveryHeight)) {
             discover();
+        } else if (screen.equals("library")) {
+            library();
+        } else if (screen.equals("settings")) {
+            settings();
         }
     }
 
@@ -2118,22 +2135,43 @@ public final class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFocusableInTouchMode(true);
-        root.setBackgroundColor(BG);
+        boolean dark = target.equals("reader");
+        root.setBackgroundColor(dark ? ReaderUi.NIGHT : BG);
+        frame.setBackgroundColor(dark ? ReaderUi.NIGHT : BG);
+        syncSystemBars(dark);
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
         root.requestFocus();
     }
 
     private LinearLayout panelScroll() {
+        return panelScroll(14);
+    }
+
+    private LinearLayout panelScroll(int top) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        LinearLayout column = insetColumn(20, 20, 20);
-        scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout column = insetColumn(16, top, 20);
+        int width = screen.equals("reader") ? -1 : contentWidth(760);
+        scroll.addView(column, new ScrollView.LayoutParams(width, -2, Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, flexible());
         activePanel = scroll;
         activePanelKey = screen.equals("library") ? "library:" + libraryTab : screen;
         return column;
+    }
+
+    private int contentWidth(int maximumDp) {
+        int available = getResources().getConfiguration().screenWidthDp;
+        boolean navigable = screen.equals("discover") || screen.equals("library") || screen.equals("settings");
+        if (navigable && available >= 600) available -= 77;
+        return available > maximumDp ? dp(maximumDp) : -1;
+    }
+
+    private View centered(View content, int maximumDp) {
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.addView(content, new FrameLayout.LayoutParams(contentWidth(maximumDp), -2, Gravity.CENTER_HORIZONTAL));
+        return wrap;
     }
 
     private void restorePanelPosition() {
@@ -2150,7 +2188,8 @@ public final class MainActivity extends Activity {
 
     private LinearLayout addCard(LinearLayout parent, String title, String summary, Runnable action) {
         LinearLayout card = insetColumn(15, 12, 12);
-        card.setBackground(action == null ? shape(PANEL, 19, STROKE) : touch(PANEL, 19, STROKE));
+        card.setMinimumHeight(dp(60));
+        card.setBackground(action == null ? shape(PANEL, 6, 0) : touch(PANEL, 6, 0));
         card.addView(cardHeading(title, action != null));
         gap(card, 5);
         card.addView(label(summary, 12, MUTED, false));
@@ -2159,7 +2198,7 @@ public final class MainActivity extends Activity {
             card.setOnClickListener(view -> action.run());
         }
         parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
-        gap(parent, 9);
+        gap(parent, screen.equals("settings") ? 2 : 7);
         return card;
     }
 
@@ -2176,7 +2215,7 @@ public final class MainActivity extends Activity {
 
     private void section(LinearLayout parent, String value) {
         gap(parent, 16);
-        parent.addView(label(value, 13, VIOLET, true));
+        parent.addView(label(value, 14, VIOLET, true));
         gap(parent, 9);
     }
 
@@ -2188,49 +2227,89 @@ public final class MainActivity extends Activity {
         return image;
     }
 
-    private FrameLayout lunarPanel(LinearLayout content) {
-        return lunarPanel(content, null);
-    }
-
-    private FrameLayout lunarPanel(LinearLayout content, View backgroundCover) {
+    private FrameLayout resumePanel(LinearLayout content, View cover) {
         FrameLayout panel = new FrameLayout(this) {
             @Override protected void onMeasure(int width, int height) {
                 measureChild(content, width, height);
-                int contentHeight = resolveSize(content.getMeasuredHeight(), height);
-                super.onMeasure(width, MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.EXACTLY));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(
+                        resolveSize(content.getMeasuredHeight(), height), MeasureSpec.EXACTLY));
             }
         };
-        panel.setBackground(shape(SURFACE_LOW, 22, 0));
+        panel.setBackground(shape(ReaderUi.PRIMARY, ReaderUi.RADIUS, 0));
         panel.setClipToOutline(true);
-        ImageView image = new ImageView(this) {
-            @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-                super.onSizeChanged(width, height, oldWidth, oldHeight);
-                int artworkWidth = getDrawable().getIntrinsicWidth();
-                int artworkHeight = getDrawable().getIntrinsicHeight();
-                float scale = Math.max((float) width / artworkWidth, (float) height / artworkHeight);
-                android.graphics.Matrix position = new android.graphics.Matrix();
-                position.setScale(scale, scale);
-                position.postTranslate(width - artworkWidth * scale, (height - artworkHeight * scale) / 2);
-                setImageMatrix(position);
-            }
-        };
-        image.setImageResource(R.drawable.tpc_moon_tide);
-        image.setScaleType(ImageView.ScaleType.MATRIX);
-        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        panel.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        View shade = new View(this);
-        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xb0100e1c, 0x78131021, 0x00131021}));
-        panel.addView(shade, new FrameLayout.LayoutParams(-1, -1));
-        if (backgroundCover != null) panel.addView(backgroundCover, new FrameLayout.LayoutParams(-1, -1));
+        panel.addView(cover, new FrameLayout.LayoutParams(-1, -1));
         panel.addView(content, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
         return panel;
     }
 
+    private LinearLayout pageBar(String title, Runnable back) {
+        LinearLayout bar = row();
+        boolean dark = screen.equals("reader");
+        bar.setPadding(dp(back == null ? 16 : 8), dp(4), dp(16), dp(4));
+        bar.setMinimumHeight(dp(54));
+        bar.setBackgroundColor(dark ? ReaderUi.NIGHT_SURFACE : ReaderUi.PRIMARY);
+        if (back != null) {
+            bar.addView(backButton(back), new LinearLayout.LayoutParams(dp(48), dp(48)));
+            space(bar, 8);
+        }
+        TextView name = label(title, 25, ReaderUi.ON_PRIMARY, true);
+        name.setSingleLine();
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(name, weight());
+        return bar;
+    }
+
+    private android.widget.ImageButton backButton(Runnable back) {
+        android.widget.ImageButton control = iconButton(R.drawable.ic_back, ReaderUi.ON_PRIMARY, "返回", back);
+        control.setId(R.id.nav_back);
+        return control;
+    }
+
+    private android.widget.ImageButton iconButton(int drawable, int tint, String description, Runnable action) {
+        android.widget.ImageButton control = new android.widget.ImageButton(this);
+        control.setImageResource(drawable);
+        control.setImageTintList(ColorStateList.valueOf(tint));
+        control.setContentDescription(description);
+        control.setPadding(dp(13), dp(13), dp(13), dp(13));
+        control.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        control.setBackground(touch(Color.TRANSPARENT, ReaderUi.RADIUS, 0));
+        control.setOnClickListener(view -> action.run());
+        control.setFocusable(true);
+        return control;
+    }
+
+    private void addButtonIcon(TextView button, int drawable, int tint) {
+        android.graphics.drawable.Drawable image = getDrawable(drawable).mutate();
+        image.setTint(tint);
+        image.setBounds(0, 0, dp(17), dp(17));
+        button.setCompoundDrawablePadding(dp(5));
+        button.setCompoundDrawablesRelative(image, null, null, null);
+    }
+
+    private void syncSystemBars(boolean dark) {
+        getWindow().setStatusBarColor(dark ? ReaderUi.NIGHT : BG);
+        getWindow().setNavigationBarColor(dark || Build.VERSION.SDK_INT < 26 ? ReaderUi.NIGHT : PANEL);
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : flags, flags);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int bars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) bars |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int flags = decor.getSystemUiVisibility() & ~bars;
+            decor.setSystemUiVisibility(dark ? flags : flags | bars);
+        }
+    }
+
     private android.widget.ProgressBar progressLine() {
         android.widget.ProgressBar line = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        line.setProgressTintList(ColorStateList.valueOf(VIOLET));
-        line.setProgressBackgroundTintList(ColorStateList.valueOf(STROKE));
+        boolean dark = screen.equals("reader");
+        line.setProgressTintList(ColorStateList.valueOf(dark ? ReaderUi.NIGHT_ACCENT : VIOLET));
+        line.setProgressBackgroundTintList(ColorStateList.valueOf(dark ? ReaderUi.NIGHT_OUTLINE : STROKE));
         return line;
     }
 
@@ -2254,20 +2333,25 @@ public final class MainActivity extends Activity {
         });
         controls.addView(input, new LinearLayout.LayoutParams(0, dp(46), 1));
         space(controls, 7);
-        TextView clear = button("×", false, () -> { input.setText(""); hideKeyboard(input); });
-        clear.setContentDescription("清空筛选");
+        android.widget.ImageButton clear = iconButton(R.drawable.ic_close, VIOLET, "清空筛选",
+                () -> { input.setText(""); hideKeyboard(input); });
+        clear.setBackground(touch(SELECTED, ReaderUi.RADIUS, 0));
         controls.addView(clear, new LinearLayout.LayoutParams(dp(46), dp(46)));
         parent.addView(controls);
     }
 
+    private AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(this, screen.equals("reader") ? R.style.ReaderDialog : R.style.AppDialog);
+    }
+
     private void choose(String title, String[] values, int current, java.util.function.IntConsumer change) {
-        new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values, current, (dialog, which) -> {
+        dialog().setTitle(title).setSingleChoiceItems(values, current, (dialog, which) -> {
             dialog.dismiss(); change.accept(which);
         }).setNegativeButton("取消", null).show();
     }
 
     private void confirm(String title, String message, Runnable action) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("取消", null)
+        dialog().setTitle(title).setMessage(message).setNegativeButton("取消", null)
                 .setPositiveButton("确认", (dialog, which) -> action.run()).show();
     }
 
@@ -2276,7 +2360,7 @@ public final class MainActivity extends Activity {
         chip.setTextSize(13);
         chip.setTextColor(VIOLET);
         chip.setSingleLine(true);
-        chip.setMinHeight(dp(40));
+        chip.setMinHeight(dp(48));
         chip.setEllipsize(TextUtils.TruncateAt.END);
         chip.setPadding(dp(5), dp(5), dp(5), dp(5));
         android.graphics.drawable.Drawable arrow = getDrawable(R.drawable.ic_dropdown).mutate();
@@ -2284,39 +2368,42 @@ public final class MainActivity extends Activity {
         arrow.setBounds(0, 0, dp(9), dp(9));
         chip.setCompoundDrawablePadding(dp(3));
         chip.setCompoundDrawablesRelative(null, null, arrow, null);
-        chip.setBackground(touch(SURFACE_LOW, 15, STROKE));
+        chip.setBackground(touch(SURFACE_LOW, ReaderUi.RADIUS, 0));
         return chip;
     }
     private TextView button(String value, boolean primary, Runnable action) {
-        TextView text = label(value, 14, primary ? BG : INK, true);
+        boolean dark = screen.equals("reader");
+        int foreground = primary ? (dark ? ReaderUi.NIGHT : ReaderUi.ON_PRIMARY)
+                : (dark ? ReaderUi.NIGHT_TEXT : INK);
+        int fill = primary ? (dark ? ReaderUi.NIGHT_ACCENT : VIOLET)
+                : (dark ? ReaderUi.NIGHT_TONAL : PANEL);
+        TextView text = ReaderUi.text(this, value, 14, foreground, true);
         text.setGravity(Gravity.CENTER);
-        text.setMinHeight(dp(48));
-        text.setPadding(dp(7), dp(5), dp(7), dp(5));
-        text.setBackground(touch(primary ? GREEN : PANEL, 16, primary ? 0 : STROKE));
+        text.setMinHeight(dp(ReaderUi.TARGET));
+        text.setPadding(dp(8), dp(5), dp(8), dp(5));
+        text.setBackground(touch(fill, ReaderUi.RADIUS, primary || dark ? 0 : STROKE));
         text.setOnClickListener(view -> action.run());
         text.setFocusable(true);
         return text;
     }
 
     private TextView label(String value, int size, int color, boolean strong) {
-        TextView text = new TextView(this);
-        text.setText(value);
-        text.setTextSize(size);
-        text.setTextColor(color);
-        text.setTypeface(Typeface.create(strong ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        if (screen.equals("reader")) {
+            if (color == INK) color = ReaderUi.NIGHT_TEXT;
+            else if (color == MUTED) color = ReaderUi.NIGHT_SECONDARY;
+            else if (color == VIOLET) color = ReaderUi.NIGHT_ACCENT;
+        }
+        TextView text = ReaderUi.text(this, value, size, color, strong);
+        if (size >= 20 && Build.VERSION.SDK_INT >= 28) text.setAccessibilityHeading(true);
         return text;
     }
 
     private GradientDrawable shape(int color, int radius, int border) {
-        GradientDrawable result = new GradientDrawable();
-        result.setColor(color);
-        result.setCornerRadius(dp(radius));
-        if (border != 0) result.setStroke(dp(1), border);
-        return result;
+        return ReaderUi.shape(this, color, radius, border);
     }
 
     private RippleDrawable touch(int color, int radius, int border) {
-        return new RippleDrawable(ColorStateList.valueOf(0x38ffffff), shape(color, radius, border), shape(Color.WHITE, radius, 0));
+        return ReaderUi.ripple(this, color, radius, border);
     }
 
     private LinearLayout row() {

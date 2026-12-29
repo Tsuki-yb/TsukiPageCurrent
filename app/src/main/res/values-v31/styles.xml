@@ -1,6 +1,7 @@
 <resources>
     <style name="AppTheme" parent="@style/AppThemeBase">
-        <item name="android:windowSplashScreenBackground">@color/tpc_window_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/tpc_launch_blue</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/tpc_splash_emblem</item>
     </style>
 </resources>

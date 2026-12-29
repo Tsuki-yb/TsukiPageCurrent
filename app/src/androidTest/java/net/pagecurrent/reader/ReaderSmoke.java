@@ -339,7 +339,7 @@ public final class ReaderSmoke extends Instrumentation {
                     new Intent().setData(output)), true);
             click(launched, exact("保存 PDF"), false);
             await(() -> validPdf(context, output), "saved and renderable PDF");
-            click(launched, exact("‹"), false);
+            click(launched, view -> view.getId() == R.id.nav_back, false);
             click(launched, exact("最多点赞"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("收藏推荐验收")) != null, "personal recommendations based on favorite");
@@ -376,7 +376,7 @@ public final class ReaderSmoke extends Instrumentation {
             await(() -> locate(reopened, exact("目录已就绪 · 点此缓存全册")) != null, "disk-only catalog after activity restart");
             click(reopened, exact("目录已就绪 · 点此缓存全册"), false);
             await(() -> locate(reopened, exact("全册已缓存 · 点击漫画可隐藏工具栏")) != null, "disk-only images after activity restart");
-            click(reopened, exact("‹"), false);
+            click(reopened, view -> view.getId() == R.id.nav_back, false);
             verify(lastPage.setLastModified(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(31)), "age test file");
             disk.setDays(0);
             disk.prune();
@@ -750,8 +750,8 @@ public final class ReaderSmoke extends Instrumentation {
                 verify(settingsOffset.get() > 0, "settings should be scrolled before leaving");
             });
             click(activity, exact("缓存管理"), true);
-            await(() -> locate(activity, exact("‹  返回")) != null, "cache back control");
-            click(activity, exact("‹  返回"), false);
+            await(() -> locate(activity, view -> view.getId() == R.id.nav_back) != null, "cache back control");
+            click(activity, view -> view.getId() == R.id.nav_back, false);
             await(() -> locate(activity, view -> view instanceof android.widget.ScrollView scroll
                             && scroll.getScrollY() == settingsOffset.get()) != null,
                     "cache back restores the exact settings scroll offset");
@@ -926,7 +926,7 @@ public final class ReaderSmoke extends Instrumentation {
             await(() -> displayedBitmap(activity, 0) != null, "first book image displayed");
             click(activity, exact("保存 PDF"), false);
             await(() -> fixture.get("pdf_waiting").callAttr("is_set").toBoolean(), "first PDF waiting on an unpublished page");
-            click(activity, exact("‹"), false);
+            click(activity, view -> view.getId() == R.id.nav_back, false);
             click(activity, exact("作品乙"), true);
             await(() -> {
                 Bitmap bitmap = displayedBitmap(activity, 0);
@@ -999,7 +999,7 @@ public final class ReaderSmoke extends Instrumentation {
                 await(() -> firstPage(reopened) == 2 && displayedBitmap(reopened, 2) != null
                         && Math.abs(fraction(reopened) - .42f) < .035f, "chapter and in-page offset after process restart");
                 verify(last.isFile(), "idle expiry removed explicitly saved offline data");
-                click(reopened, exact("‹"), false);
+                click(reopened, view -> view.getId() == R.id.nav_back, false);
                 click(reopened, view -> view.getId() == R.id.nav_discover, false);
                 click(reopened, exact("继续阅读 · 离线验收样例 1"), false);
                 await(() -> firstPage(reopened) == 2 && Math.abs(fraction(reopened) - .42f) < .035f,
@@ -1082,11 +1082,30 @@ public final class ReaderSmoke extends Instrumentation {
         return fraction[0];
     }
 
-    private void verifyRewindUsesDecodedImage(MainActivity activity, int later) {
+    private void verifyRewindUsesDecodedImage(MainActivity activity, int later) throws Exception {
         await(() -> displayedBitmap(activity, 0) != null, "initial item decoded");
         Bitmap original = displayedBitmap(activity, 0);
-        runOnMainSync(() -> strip(activity).jump(later, 0));
-        await(() -> displayedBitmap(activity, 0) == null && displayedBitmap(activity, later) != null, "scroll away and decode later item");
+        runOnMainSync(() -> {
+            PageStrip list = strip(activity);
+            verify(list.getAdapter().getItemCount() > later,
+                    "rewind destination is missing from " + list.getAdapter().getItemCount() + " items");
+            list.jump(later, 0);
+        });
+        try {
+            await(() -> displayedBitmap(activity, 0) == null && displayedBitmap(activity, later) != null,
+                    "scroll away and decode later item");
+        } catch (AssertionError failure) {
+            screenshot(activity, "qa-rewind-failure.png");
+            AtomicReference<String> viewport = new AtomicReference<>();
+            runOnMainSync(() -> {
+                PageStrip list = strip(activity);
+                viewport.set(list.first() + "–" + list.last() + " of " + list.getAdapter().getItemCount()
+                        + ", height " + list.getHeight() + ", scroll range " + list.computeVerticalScrollRange());
+            });
+            throw new AssertionError("Rewind test at item " + later + ", viewport " + viewport.get()
+                    + ", original attached " + (displayedBitmap(activity, 0) != null)
+                    + ", destination decoded " + (displayedBitmap(activity, later) != null), failure);
+        }
         runOnMainSync(() -> strip(activity).jump(0, 0));
         await(() -> displayedBitmap(activity, 0) != null, "original item back on screen");
         verify(displayedBitmap(activity, 0) == original, "reverse scroll decoded the old image again");
@@ -1252,7 +1271,7 @@ public final class ReaderSmoke extends Instrumentation {
                 && !("首图 · JM " + liveAlbum).contentEquals(image.getContentDescription())
                 && (!loadedCover || image.getDrawable() instanceof BitmapDrawable)) != null, 400, "live related card");
 
-        click(activity, exact("‹"), false);
+        click(activity, view -> view.getId() == R.id.nav_back, false);
         typeFilter(activity, "名称/标签/ID", "");
         click(activity, exact("搜索"), false);
         click(activity, exact("最多浏览"), false);
@@ -1453,7 +1472,9 @@ public final class ReaderSmoke extends Instrumentation {
         });
         Bitmap image = captured.get();
         if (image == null) return;
-        try (FileOutputStream output = new FileOutputStream(new File(activity.getCacheDir(), name))) {
+        File outputDir = activity.getExternalFilesDir("qa");
+        if (outputDir == null) outputDir = activity.getCacheDir();
+        try (FileOutputStream output = new FileOutputStream(new File(outputDir, name))) {
             image.compress(Bitmap.CompressFormat.PNG, 100, output);
         } finally { image.recycle(); }
     }

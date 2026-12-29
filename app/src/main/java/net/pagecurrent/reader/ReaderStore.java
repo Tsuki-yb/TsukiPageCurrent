@@ -169,7 +169,7 @@ final class ReaderStore {
     void workers(int value) { prefs.edit().putInt("workers", value).apply(); }
     int autoWorkers() { return Math.min(workers(), prefs.getInt("auto_workers", 2)); }
     void autoWorkers(int value) { prefs.edit().putInt("auto_workers", value).apply(); }
-    int columns() { return prefs.getInt("columns", 1); }
+    int columns() { return prefs.getInt("columns", 2); }
     void columns(int value) { prefs.edit().putInt("columns", value).apply(); }
     int previewRows() { return prefs.getInt("preview_rows", 1); }
     void previewRows(int value) { prefs.edit().putInt("preview_rows", value).apply(); }

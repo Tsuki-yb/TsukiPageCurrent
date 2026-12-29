@@ -1,21 +1,28 @@
 <resources>
-    <color name="tpc_window_background">#111019</color>
+    <color name="tpc_window_background">#F0F3F8</color>
+    <color name="tpc_launch_blue">#2146BD</color>
 
     <style name="AppTheme" parent="@style/AppThemeBase" />
 
-    <style name="AppThemeBase" parent="android:style/Theme.Material.NoActionBar">
+    <style name="AppThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">@color/tpc_window_background</item>
-        <item name="android:colorAccent">#D4F49C</item>
-        <item name="android:statusBarColor">#111019</item>
-        <item name="android:navigationBarColor">#171521</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">@color/tpc_launch_blue</item>
+        <item name="android:statusBarColor">@color/tpc_window_background</item>
+        <item name="android:navigationBarColor">#0E1420</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:alertDialogTheme">@style/AppDialog</item>
     </style>
-    <style name="AppDialog" parent="android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#D4F49C</item>
-        <item name="android:colorBackgroundFloating">#211D2E</item>
-        <item name="android:textColorPrimary">#F6F2FC</item>
-        <item name="android:textColorSecondary">#B0A9C0</item>
+    <style name="AppDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/tpc_launch_blue</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:textColorPrimary">#17223B</item>
+        <item name="android:textColorSecondary">#495971</item>
+    </style>
+    <style name="ReaderDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#C1D3FF</item>
+        <item name="android:colorBackgroundFloating">#192335</item>
+        <item name="android:textColorPrimary">#F4F7FF</item>
+        <item name="android:textColorSecondary">#B7C6DF</item>
     </style>
 </resources>

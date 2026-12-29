@@ -26,7 +26,7 @@ final class FilterDialog {
         this.activity = activity;
         form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(20), dp(6), dp(20), dp(8));
+        form.setPadding(dp(18), dp(10), dp(18), dp(12));
         form.setFocusableInTouchMode(true);
     }
 
@@ -58,6 +58,9 @@ final class FilterDialog {
         rule.check(filters.all() ? all.getId() : any.getId());
         form.addView(rule);
         EditText exclude = field("排除标签", "含其中任一标签即隐藏", TextUtils.join("，", filters.exclude()));
+        TextView textHeader = ReaderUi.text(activity, "标题与作者", 15, ReaderUi.TEXT, true);
+        textHeader.setPadding(0, dp(18), 0, dp(2));
+        form.addView(textHeader);
         EditText title = field("标题包含", "输入标题片段", filters.title());
         EditText author = field("作者包含", "输入作者名", filters.author());
         EditText block = field("标题不含", "排除指定字词", filters.blockedTitle());
@@ -101,7 +104,7 @@ final class FilterDialog {
 
     private void note(String text) {
         TextView label = new TextView(activity);
-        label.setTextColor(MainActivity.VIOLET);
+        label.setTextColor(ReaderUi.PRIMARY);
         label.setTextSize(13);
         label.setText(text);
         label.setPadding(0, dp(8), 0, 0);
@@ -115,7 +118,11 @@ final class FilterDialog {
         edit.setContentDescription(name);
         edit.setSingleLine(true);
         edit.setTextSize(15);
+        edit.setTextColor(ReaderUi.TEXT);
+        edit.setHintTextColor(ReaderUi.SECONDARY);
+        edit.setPadding(dp(12), dp(4), dp(10), dp(4));
         edit.setMinHeight(dp(48));
+        edit.setBackground(ReaderUi.shape(activity, ReaderUi.PAPER, 10, ReaderUi.OUTLINE));
         edit.setText(value);
         form.addView(edit);
         return edit;
@@ -126,7 +133,7 @@ final class FilterDialog {
         option.setId(View.generateViewId());
         option.setTextSize(14);
         option.setText(text);
-        option.setMinHeight(dp(46));
+        option.setMinHeight(dp(48));
         group.addView(option, new RadioGroup.LayoutParams(0, -2, 1));
         return option;
     }
@@ -136,7 +143,7 @@ final class FilterDialog {
         choice.setTextSize(14);
         choice.setText(text);
         choice.setChecked(checked);
-        choice.setMinHeight(dp(46));
+        choice.setMinHeight(dp(48));
         return choice;
     }
 
