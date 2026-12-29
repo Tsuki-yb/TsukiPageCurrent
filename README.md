@@ -10,7 +10,7 @@ Android 客户端的新版界面与组件说明见 [月流界面设计](DESIGN.m
 
 月流（TPC）是一款原生 Android 漫画阅读器。支持多条件搜索、按阅读习惯调整的本机推荐、离线阅读和 PDF 导出。
 
-**[旧版 Android APK（1.3.5 RC1）](https://github.com/Tsuki-yb/TsukiPageCurrent/raw/ba31140454cdab8c8f66bdf06af694ad9ed34c68/TPC-1.3.5-rc1.apk)** · [1.3.5 RC1 发布与校验](https://github.com/Tsuki-yb/TsukiPageCurrent/releases/tag/v1.3.5-rc1) · [MIT 许可证](LICENSE)
+**[下载 Android APK（1.5.5 RC2）](https://raw.githubusercontent.com/Tsuki-yb/TsukiPageCurrent/8a2b05ff25cd7f83142dd9991b4d68a52af6088e/TPC-1.5.5-rc2.apk)** · [1.5.5 RC2 发布与校验](https://github.com/Tsuki-yb/TsukiPageCurrent/releases/tag/v1.5.5-rc2) · [MIT 许可证](LICENSE)
 
 ## 安装与上手
 
