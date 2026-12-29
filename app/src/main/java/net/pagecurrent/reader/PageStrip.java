@@ -81,7 +81,7 @@ final class PageStrip extends RecyclerView {
         setItemAnimator(null);
         setItemViewCacheSize(3);
         setOverScrollMode(OVER_SCROLL_NEVER);
-        setBackgroundColor(browse ? ReaderUi.PAPER : ReaderUi.NIGHT);
+        setBackgroundColor(browse ? ReaderUi.palette(getContext()).paper() : ReaderUi.NIGHT);
         if (browse) {
             setPadding(dp(12), 0, dp(12), 0);
             setPreserveFocusAfterLayout(false);
@@ -280,27 +280,27 @@ final class PageStrip extends RecyclerView {
             FrameLayout artwork = browse ? new FrameLayout(getContext()) : root;
             artwork.addView(art, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             placeholder = ReaderUi.text(getContext(), "", 13,
-                    browse ? ReaderUi.SECONDARY : ReaderUi.NIGHT_SECONDARY, false);
+                    browse ? ReaderUi.palette(getContext()).secondary() : ReaderUi.NIGHT_SECONDARY, false);
             placeholder.setGravity(Gravity.CENTER);
             placeholder.setPadding(dp(8), dp(8), dp(8), dp(8));
             artwork.addView(placeholder, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT,
                     LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
-            caption = ReaderUi.text(getContext(), "", columns == 1 ? 18 : 15, ReaderUi.TEXT, true);
+            caption = ReaderUi.text(getContext(), "", columns == 1 ? 18 : 15, ReaderUi.palette(getContext()).text(), true);
             caption.setMaxLines(2);
             caption.setEllipsize(TextUtils.TruncateAt.END);
-            details = ReaderUi.text(getContext(), "", 12, ReaderUi.SECONDARY, false);
+            details = ReaderUi.text(getContext(), "", 12, ReaderUi.palette(getContext()).secondary(), false);
             details.setMaxLines(1);
             details.setEllipsize(TextUtils.TruncateAt.END);
             textOverlay = new LinearLayout(getContext());
             textOverlay.setOrientation(LinearLayout.VERTICAL);
             tags = browse ? new TagStrip(getContext(), source::searchTag) : null;
             if (browse) {
-                root.setBackground(ReaderUi.ripple(getContext(), ReaderUi.SURFACE, ReaderUi.RADIUS, 0));
+                root.setBackground(ReaderUi.ripple(getContext(), Color.TRANSPARENT, ReaderUi.RADIUS, 0));
                 root.setClipToOutline(true);
                 LinearLayout gallery = new LinearLayout(getContext());
                 gallery.setOrientation(LinearLayout.VERTICAL);
-                artwork.setBackgroundColor(ReaderUi.TONAL);
+                artwork.setBackgroundColor(ReaderUi.palette(getContext()).tonal());
                 artwork.setVisibility(showImages ? VISIBLE : GONE);
                 gallery.addView(artwork, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
                         LayoutParams.WRAP_CONTENT));

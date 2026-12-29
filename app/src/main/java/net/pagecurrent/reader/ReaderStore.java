@@ -91,6 +91,18 @@ final class ReaderStore {
     }
     private final SharedPreferences prefs;
 
+    ReaderUi.Appearance appearance() {
+        String name = prefs.getString("appearance", ReaderUi.Appearance.DARK.name());
+        for (ReaderUi.Appearance choice : ReaderUi.Appearance.values()) {
+            if (choice.name().equals(name)) return choice;
+        }
+        return ReaderUi.Appearance.DARK;
+    }
+
+    void appearance(ReaderUi.Appearance choice) {
+        prefs.edit().putString("appearance", choice.name()).apply();
+    }
+
     ReaderStore(Context context) { prefs = context.getSharedPreferences("pagecurrent", Context.MODE_PRIVATE); }
 
     boolean accepted() { return prefs.getBoolean("accepted", false); }

@@ -1,28 +1,45 @@
-<resources>
-    <color name="tpc_window_background">#F0F3F8</color>
-    <color name="tpc_launch_blue">#2146BD</color>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <attr name="tpcDarkPalette" format="boolean" />
+    <color name="tpc_launch_background">#161518</color>
 
-    <style name="AppTheme" parent="@style/AppThemeBase" />
+    <style name="AppTheme" parent="@style/AppDark" />
 
-    <style name="AppThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@color/tpc_window_background</item>
-        <item name="android:colorAccent">@color/tpc_launch_blue</item>
-        <item name="android:statusBarColor">@color/tpc_window_background</item>
-        <item name="android:navigationBarColor">#0E1420</item>
+    <style name="AppDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="tpcDarkPalette">true</item>
+        <item name="android:windowBackground">@color/tpc_launch_background</item>
+        <item name="android:colorAccent">#DFBC91</item>
+        <item name="android:statusBarColor">@color/tpc_launch_background</item>
+        <item name="android:navigationBarColor">@color/tpc_launch_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/AppDarkDialog</item>
+    </style>
+
+    <style name="AppLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="tpcDarkPalette">false</item>
+        <item name="android:windowBackground">#F7F3EE</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+        <item name="android:colorAccent">#754B58</item>
+        <item name="android:statusBarColor">#F7F3EE</item>
+        <item name="android:navigationBarColor">@color/tpc_launch_background</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:alertDialogTheme">@style/AppDialog</item>
+        <item name="android:alertDialogTheme">@style/AppLightDialog</item>
     </style>
-    <style name="AppDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">@color/tpc_launch_blue</item>
-        <item name="android:colorBackgroundFloating">#FFFFFF</item>
-        <item name="android:textColorPrimary">#17223B</item>
-        <item name="android:textColorSecondary">#495971</item>
+
+    <style name="AppLightDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#754B58</item>
+        <item name="android:colorBackgroundFloating">#FCF9F5</item>
+        <item name="android:textColorPrimary">#241E24</item>
+        <item name="android:textColorSecondary">#655B64</item>
     </style>
-    <style name="ReaderDialog" parent="android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#C1D3FF</item>
-        <item name="android:colorBackgroundFloating">#192335</item>
-        <item name="android:textColorPrimary">#F4F7FF</item>
-        <item name="android:textColorSecondary">#B7C6DF</item>
+
+    <style name="AppDarkDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#DFBC91</item>
+        <item name="android:colorBackgroundFloating">#201E22</item>
+        <item name="android:textColorPrimary">#F3EEEB</item>
+        <item name="android:textColorSecondary">#BAB0B7</item>
+    </style>
+
+    <style name="ReaderDialog" parent="@style/AppDarkDialog">
+        <item name="android:colorBackgroundFloating">#1B191D</item>
     </style>
 </resources>

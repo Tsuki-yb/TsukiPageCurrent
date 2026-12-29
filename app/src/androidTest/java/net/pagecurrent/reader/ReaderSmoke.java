@@ -138,6 +138,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("theme")) {
+                verifyAppearance(context);
+                result.putString("stream", "\nPASS theme: default dark, light override, live system changes and retained navigation\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("filters")) {
                 verifyFilters(context);
                 result.putString("stream", "\nPASS filters: clickable tags, unions, intersections, pagination, shelf and saved searches\n");
@@ -573,6 +579,66 @@ public final class ReaderSmoke extends Instrumentation {
             verify(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "test PNG encode");
         } finally {
             bitmap.recycle();
+        }
+    }
+
+    private void verifyAppearance(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        context.getSharedPreferences("pagecurrent", Context.MODE_PRIVATE).edit().remove("appearance").commit();
+        store.acceptNotice();
+        store.recommendation(ReaderStore.Query.HOME);
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE, fixture.get("__dict__"));
+        changeSystemTheme("no");
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> currentPaper(activity) == 0xff161518, "dark by default in a light system");
+            click(activity, view -> view.getId() == R.id.nav_settings, false);
+            click(activity, exact("应用主题  ·  深色"), true);
+            captureDialog(activity, "qa-appearance.png");
+            selectDialogItem("浅色");
+            await(() -> currentPaper(activity) == 0xfff7f3ee, "manual light appearance");
+            changeSystemTheme("yes");
+            await(() -> (activity.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES, "system night configuration");
+            verify(currentPaper(activity) == 0xfff7f3ee && store.appearance() == ReaderUi.Appearance.LIGHT,
+                    "manual light unaffected by system dark mode");
+            click(activity, exact("应用主题  ·  浅色"), true);
+            selectDialogItem("跟随系统");
+            await(() -> currentPaper(activity) == 0xff161518, "follow dark system");
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            click(activity, exact("观看历史"), false);
+            typeFilter(activity, "筛选标题、标签或 JM ID", "保留筛选");
+            changeSystemTheme("no");
+            await(() -> currentPaper(activity) == 0xfff7f3ee, "follow light system in place");
+            verify(locate(activity, view -> view instanceof EditText field
+                    && "保留筛选".contentEquals(field.getText())) != null, "active shelf filter retained");
+            screenshot(activity, "qa-light-library.png");
+            runOnMainSync(activity::onBackPressed);
+            verify(locate(activity, exact("应用主题  ·  跟随系统")) != null, "return stack retained");
+            screenshot(activity, "qa-light-settings.png");
+        } finally {
+            runOnMainSync(activity::finish);
+            store.appearance(ReaderUi.Appearance.DARK);
+            changeSystemTheme("no");
+        }
+    }
+
+    private int currentPaper(Activity activity) {
+        java.util.concurrent.atomic.AtomicInteger current = new java.util.concurrent.atomic.AtomicInteger();
+        runOnMainSync(() -> current.set(ReaderUi.palette(activity).paper()));
+        return current.get();
+    }
+
+    private void changeSystemTheme(String mode) throws Exception {
+        ParcelFileDescriptor result = getUiAutomation().executeShellCommand("cmd uimode night " + mode);
+        try (ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(result)) {
+            input.readAllBytes();
         }
     }
 

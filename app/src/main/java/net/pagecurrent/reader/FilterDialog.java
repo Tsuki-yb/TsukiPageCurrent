@@ -21,9 +21,11 @@ import java.util.function.Consumer;
 final class FilterDialog {
     private final Activity activity;
     private final LinearLayout form;
+    private final ReaderUi.Palette palette;
 
     FilterDialog(Activity activity) {
         this.activity = activity;
+        palette = ReaderUi.palette(activity);
         form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(10), dp(18), dp(12));
@@ -58,7 +60,7 @@ final class FilterDialog {
         rule.check(filters.all() ? all.getId() : any.getId());
         form.addView(rule);
         EditText exclude = field("排除标签", "含其中任一标签即隐藏", TextUtils.join("，", filters.exclude()));
-        TextView textHeader = ReaderUi.text(activity, "标题与作者", 15, ReaderUi.TEXT, true);
+        TextView textHeader = ReaderUi.text(activity, "标题与作者", 15, palette.text(), true);
         textHeader.setPadding(0, dp(18), 0, dp(2));
         form.addView(textHeader);
         EditText title = field("标题包含", "输入标题片段", filters.title());
@@ -104,7 +106,7 @@ final class FilterDialog {
 
     private void note(String text) {
         TextView label = new TextView(activity);
-        label.setTextColor(ReaderUi.PRIMARY);
+        label.setTextColor(palette.accent());
         label.setTextSize(13);
         label.setText(text);
         label.setPadding(0, dp(8), 0, 0);
@@ -118,11 +120,11 @@ final class FilterDialog {
         edit.setContentDescription(name);
         edit.setSingleLine(true);
         edit.setTextSize(15);
-        edit.setTextColor(ReaderUi.TEXT);
-        edit.setHintTextColor(ReaderUi.SECONDARY);
+        edit.setTextColor(palette.text());
+        edit.setHintTextColor(palette.secondary());
         edit.setPadding(dp(12), dp(4), dp(10), dp(4));
         edit.setMinHeight(dp(48));
-        edit.setBackground(ReaderUi.shape(activity, ReaderUi.PAPER, 10, ReaderUi.OUTLINE));
+        edit.setBackground(ReaderUi.input(activity, palette.paper()));
         edit.setText(value);
         form.addView(edit);
         return edit;

@@ -2,35 +2,57 @@ package net.pagecurrent.reader;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.util.TypedValue;
 import android.widget.TextView;
 
 /** Shared roles for the catalogue and the dimmed reading workspace. */
 final class ReaderUi {
-    static final int PAPER = 0xfff0f3f8;
-    static final int SURFACE = Color.WHITE;
-    static final int TONAL = 0xffe6edf8;
-    static final int OUTLINE = 0xffc7d2e4;
-    static final int TEXT = 0xff17223b;
-    static final int SECONDARY = 0xff495971;
-    static final int PRIMARY = 0xff2146bd;
-    static final int ACTIVE = 0xffdce7ff;
-    static final int ON_PRIMARY = Color.WHITE;
-    static final int ON_PRIMARY_SECONDARY = 0xffe4edff;
-    static final int NIGHT = 0xff0e1420;
-    static final int NIGHT_SURFACE = 0xff192335;
-    static final int NIGHT_TONAL = 0xff273653;
-    static final int NIGHT_OUTLINE = 0xff42516c;
-    static final int NIGHT_TEXT = 0xfff4f7ff;
-    static final int NIGHT_SECONDARY = 0xffb7c6df;
-    static final int NIGHT_ACCENT = 0xffc1d3ff;
-    static final int RADIUS = 12;
+    enum Appearance {
+        DARK("深色"), LIGHT("浅色"), SYSTEM("跟随系统");
+
+        final String label;
+
+        Appearance(String label) { this.label = label; }
+
+        boolean isDark(Configuration config) {
+            return this == DARK || (this == SYSTEM
+                    && (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+        }
+    }
+
+    record Palette(int paper, int surface, int tonal, int outline, int text,
+                   int secondary, int accent, int selected, int onAccent, int inputOutline) {}
+
+    private static final Palette DARK = new Palette(0xff161518, 0xff201e22, 0xff29262a, 0xff403a42,
+            0xfff3eeeb, 0xffbab0b7, 0xffdfbc91, 0xff352b27, 0xff23180f, 0xff736772);
+    private static final Palette LIGHT = new Palette(0xfff7f3ee, 0xfffcf9f5, 0xffeee7e4, 0xffded4d2,
+            0xff241e24, 0xff655b64, 0xff754b58, 0xffefe1e7, 0xfffffbf7, 0xff958590);
+    static final int BANNER = 0xff2c232b;
+    static final int BANNER_INK = 0xfffff7ef;
+    static final int BANNER_SECONDARY = 0xffe2ced5;
+    static final int NIGHT = 0xff121114;
+    static final int NIGHT_SURFACE = 0xff1b191d;
+    static final int NIGHT_TONAL = 0xff29252b;
+    static final int NIGHT_OUTLINE = 0xff403940;
+    static final int NIGHT_TEXT = 0xfff1ebe9;
+    static final int NIGHT_SECONDARY = 0xffbfb3bc;
+    static final int NIGHT_ACCENT = 0xffdfbc91;
+    static final int RADIUS = 6;
     static final int TARGET = 48;
 
     private ReaderUi() {}
+
+    static Palette palette(Context context) {
+        TypedValue value = new TypedValue();
+        return context.getTheme().resolveAttribute(R.attr.tpcDarkPalette, value, true) && value.data != 0
+                ? DARK : LIGHT;
+    }
 
     static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
@@ -44,8 +66,19 @@ final class ReaderUi {
         return drawable;
     }
 
+    static StateListDrawable input(Context context, int fill) {
+        Palette palette = palette(context);
+        StateListDrawable outline = new StateListDrawable();
+        GradientDrawable focused = shape(context, fill, RADIUS, 0);
+        focused.setStroke(dp(context, 2), palette.accent());
+        outline.addState(new int[]{android.R.attr.state_focused}, focused);
+        outline.addState(new int[0], shape(context, fill, RADIUS, palette.inputOutline()));
+        return outline;
+    }
+
     static RippleDrawable ripple(Context context, int color, int radius, int stroke) {
-        return new RippleDrawable(ColorStateList.valueOf(0x331f4ac8),
+        return new RippleDrawable(ColorStateList.valueOf(Color.argb(36, Color.red(palette(context).accent()),
+                        Color.green(palette(context).accent()), Color.blue(palette(context).accent()))),
                 shape(context, color, radius, stroke), shape(context, Color.WHITE, radius, 0));
     }
 

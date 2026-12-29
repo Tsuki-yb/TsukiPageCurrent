@@ -70,12 +70,13 @@ final class TagStrip extends HorizontalScrollView {
 
     private void style(TextView chip, boolean active) {
         chip.setSelected(active);
-        int fill = active ? (dark ? ReaderUi.NIGHT_ACCENT : ReaderUi.PRIMARY)
-                : (dark ? ReaderUi.NIGHT_TONAL : ReaderUi.TONAL);
-        int ink = active ? (dark ? ReaderUi.NIGHT : ReaderUi.ON_PRIMARY)
-                : (dark ? ReaderUi.NIGHT_ACCENT : ReaderUi.PRIMARY);
+        ReaderUi.Palette palette = ReaderUi.palette(getContext());
+        int fill = active ? (dark ? ReaderUi.NIGHT_ACCENT : palette.accent())
+                : (dark ? ReaderUi.NIGHT_TONAL : palette.tonal());
+        int ink = active ? (dark ? ReaderUi.NIGHT : palette.onAccent())
+                : (dark ? ReaderUi.NIGHT_ACCENT : palette.accent());
         chip.setTextColor(ink);
-        chip.setBackground(ReaderUi.ripple(getContext(), fill, 9, 0));
+        chip.setBackground(ReaderUi.ripple(getContext(), fill, ReaderUi.RADIUS, 0));
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
