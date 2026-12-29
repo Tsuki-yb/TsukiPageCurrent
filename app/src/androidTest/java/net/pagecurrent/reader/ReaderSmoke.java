@@ -657,13 +657,21 @@ public final class ReaderSmoke extends Instrumentation {
                     if not keyword:
                         return _json(dict(items=[both], next=0))
                     if keyword == '翻页':
-                        return _json(dict(items=[one if page < 3 else both], next=page+1 if page < 3 else 0))
+                        sparse = dict(id='31', title='两项命中')
+                        return _json(dict(items=[one if page < 3 else sparse], next=page+1 if page < 3 else 0))
                     assert mode == 'tag', (keyword, mode)
                     if keyword == '晨光':
                         assert page == 1
                         return _json(dict(items=[one,both], next=0))
                     assert keyword == '海岸'
+                    two.pop('tags')
                     return _json(dict(items=[two,both] if page == 1 else [more], next=2 if page == 1 else 0))
+
+                def album_index(album_id, refresh=False):
+                    assert album_id == '31'
+                    return _json(dict(book=dict(id=album_id, title='两项命中',
+                                                tags=['晨光', '海岸'], author='夏天'),
+                                      parts=['31']))
                 """, module.get("__dict__"));
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -696,7 +704,7 @@ public final class ReaderSmoke extends Instrumentation {
             verify(all.filters().all() && all.filters().include().equals(both.tags()), "all-tag history");
             typeFilter(activity, "名称/标签/ID", "翻页");
             click(activity, exact("搜索"), false);
-            await(() -> locate(activity, exact("两项命中")) != null, "empty filtered pages advance to a match");
+            await(() -> locate(activity, exact("两项命中")) != null, "filtered pages hydrate missing tags and advance to a match");
             verify(store.searches().get(0).filters().equals(all.filters()), "keyword and filters preserved");
             click(activity, exact("历史"), false);
             captureDialog(activity, "qa-filter-history.png");
@@ -724,6 +732,31 @@ public final class ReaderSmoke extends Instrumentation {
             await(() -> store.searches().isEmpty(), "clear query history");
             verify(store.favorites().size() == 2, "clearing history should preserve favorites");
             selectDialogItem("关闭");
+            runOnMainSync(activity::onBackPressed);
+            await(() -> locate(activity, exact("我的书架")) != null && locate(activity, exact("已筛选")) != null,
+                    "back from a tag search restores the originating filtered shelf");
+            click(activity, view -> view.getId() == R.id.nav_settings, false);
+            AtomicReference<Integer> settingsOffset = new AtomicReference<>(0);
+            runOnMainSync(() -> {
+                View root = activity.getWindow().getDecorView();
+                android.widget.ScrollView settings = (android.widget.ScrollView) find(root,
+                        view -> view instanceof android.widget.ScrollView);
+                View cache = find(settings, exact("缓存管理"));
+                Rect bounds = new Rect();
+                cache.getDrawingRect(bounds);
+                settings.offsetDescendantRectToMyCoords(cache, bounds);
+                settings.scrollTo(0, Math.max(0, bounds.top - 80));
+                settingsOffset.set(settings.getScrollY());
+                verify(settingsOffset.get() > 0, "settings should be scrolled before leaving");
+            });
+            click(activity, exact("缓存管理"), true);
+            await(() -> locate(activity, exact("‹  返回")) != null, "cache back control");
+            click(activity, exact("‹  返回"), false);
+            await(() -> locate(activity, view -> view instanceof android.widget.ScrollView scroll
+                            && scroll.getScrollY() == settingsOffset.get()) != null,
+                    "cache back restores the exact settings scroll offset");
+            runOnMainSync(activity::onBackPressed);
+            await(() -> locate(activity, exact("我的书架")) != null, "system back restores the preceding tab");
         } finally { runOnMainSync(activity::finish); }
     }
 

@@ -1,7 +1,11 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+    <color name="tpc_window_background">#111019</color>
+
+    <style name="AppTheme" parent="@style/AppThemeBase" />
+
+    <style name="AppThemeBase" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#111019</item>
+        <item name="android:windowBackground">@color/tpc_window_background</item>
         <item name="android:colorAccent">#D4F49C</item>
         <item name="android:statusBarColor">#111019</item>
         <item name="android:navigationBarColor">#171521</item>

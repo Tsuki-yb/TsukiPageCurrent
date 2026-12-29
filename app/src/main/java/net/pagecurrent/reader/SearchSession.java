@@ -1,6 +1,7 @@
 package net.pagecurrent.reader;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -19,55 +20,125 @@ final class SearchSession {
     private List<Query> sources;
 
     SearchSession(Query query, ReaderStore store) {
-        this.query = query;
-        hidden = query.filters().hiddenIds(store);
-        sources = query.sources();
+        this(query, query.filters().hiddenIds(store), query.sources());
     }
+
+    private SearchSession(Query query, Set<String> hidden, List<Query> sources) {
+        this.query = query;
+        this.hidden = hidden;
+        this.sources = sources;
+    }
+
+    SearchSession snapshot() { return new SearchSession(query, hidden, sources); }
 
     boolean shelfChanged(ReaderStore store) {
         return !hidden.equals(query.filters().hiddenIds(store));
     }
 
-    private SearchPage filter(SearchPage page) {
-        if (!query.filters().active()) return page;
+    private Book withSourceEvidence(Query source, Book book) {
+        SearchFilters filters = query.filters();
+        if (book.tags().isEmpty() && source.mode().equals("tag") && !source.text().isEmpty()
+                && filters.exclude().isEmpty() && (!filters.all() || filters.include().size() <= 1)) {
+            return new Book(book.id(), book.title(), Collections.singletonList(source.text()),
+                    book.author(), book.works(), book.characters());
+        }
+        return book;
+    }
+
+    private SearchPage filterCached(Query source, SearchPage page) {
         List<Book> items = new ArrayList<>();
-        for (Book book : page.items()) {
-            if (!hidden.contains(book.id()) && query.filters().matches(book)) items.add(book);
+        for (Book row : page.items()) {
+            Book book = withSourceEvidence(source, row);
+            if (!hidden.contains(book.id()) && !query.filters().needsMetadata(book)
+                    && query.filters().matches(book)) items.add(book);
         }
         return new SearchPage(items, page.next(), page.fallback());
     }
 
     Ticket load(ReaderRepository repo, int page, List<Book> favorites, String activity, boolean retry,
                 Consumer<SearchPage> cached, BiConsumer<SearchPage, Exception> done) {
-        if (sources.size() == 1) {
-            return repo.search(sources.get(0), page, favorites, activity, retry, value -> cached.accept(filter(value)),
-                    (value, error) -> done.accept(error == null ? filter(value) : null, error));
+        if (!query.filters().active()) {
+            return repo.search(sources.get(0), page, favorites, activity, retry, cached, done);
         }
-        // Use the repository's existing bounded queue. Only commit exhausted sources
-        // after the whole batch succeeds, so a failed page can be retried intact.
         List<Query> batch = sources;
         SearchPage[] pages = new SearchPage[batch.size()];
-        List<Ticket> jobs = new ArrayList<>();
-        Ticket group = () -> jobs.forEach(Ticket::cancel);
+        Batch group = new Batch();
         for (int i = 0; i < batch.size(); i++) {
             int index = i;
-            jobs.add(repo.search(batch.get(i), page, favorites, activity, retry, null, (value, error) -> {
+            Query source = batch.get(i);
+            group.jobs.add(repo.search(source, page, favorites, activity, retry,
+                    batch.size() == 1 ? value -> {
+                        SearchPage available = filterCached(source, value);
+                        if (!available.items().isEmpty()) cached.accept(available);
+                    } : null, (value, error) -> {
+                if (group.cancelled) return;
                 if (error != null) {
                     group.cancel();
                     done.accept(null, error);
                     return;
                 }
-                pages[index] = filter(value);
+                List<Book> rows = new ArrayList<>();
+                for (Book book : value.items()) {
+                    Book candidate = withSourceEvidence(source, book);
+                    if (!hidden.contains(candidate.id()) && query.filters().couldMatch(candidate)) rows.add(candidate);
+                }
+                pages[index] = new SearchPage(rows, value.next(), value.fallback());
                 for (SearchPage part : pages) if (part == null) return;
                 List<Query> continuing = new ArrayList<>();
                 for (int j = 0; j < pages.length; j++) {
                     if (pages[j].next() != 0) continuing.add(batch.get(j));
                 }
-                sources = continuing;
-                done.accept(new SearchPage(interleave(pages), continuing.isEmpty() ? 0 : page + 1, false), null);
+                int following = continuing.isEmpty() ? 0 : page + 1;
+                checkMetadata(repo, group, interleave(pages), following, pages[0].fallback(), (result, failure) -> {
+                    if (failure == null && batch.size() > 1) sources = continuing;
+                    done.accept(result, failure);
+                });
             }));
         }
         return group;
+    }
+
+    private void checkMetadata(ReaderRepository repo, Batch group, List<Book> rows, int next,
+                               boolean fallback, BiConsumer<SearchPage, Exception> done) {
+        Book[] matches = new Book[rows.size()];
+        int[] remaining = {1};
+        Exception[] failure = {null};
+        Runnable finish = () -> {
+            if (--remaining[0] != 0 || group.cancelled) return;
+            List<Book> items = new ArrayList<>();
+            for (Book match : matches) if (match != null) items.add(match);
+            if (items.isEmpty() && failure[0] != null) done.accept(null, failure[0]);
+            else done.accept(new SearchPage(items, next, fallback), null);
+        };
+        for (int i = 0; i < rows.size(); i++) {
+            Book book = rows.get(i);
+            if (!query.filters().needsMetadata(book)) {
+                if (query.filters().matches(book)) matches[i] = book;
+                continue;
+            }
+            int index = i;
+            remaining[0]++;
+            group.jobs.add(repo.albumIndex(book.id(), false, 4, (plan, error) -> {
+                if (group.cancelled) return;
+                if (error != null) failure[0] = error;
+                else {
+                    Book detailed = plan.book().fillMissing(book);
+                    if (query.filters().matches(detailed)) matches[index] = detailed;
+                }
+                finish.run();
+            }));
+        }
+        finish.run();
+    }
+
+    private static final class Batch implements Ticket {
+        private final List<Ticket> jobs = new ArrayList<>();
+        private boolean cancelled;
+
+        @Override public void cancel() {
+            cancelled = true;
+            jobs.forEach(Ticket::cancel);
+        }
     }
 
     // Preserve rank within each source independently of network completion order.

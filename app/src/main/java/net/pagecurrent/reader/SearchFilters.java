@@ -74,10 +74,24 @@ record SearchFilters(List<String> include, boolean all, List<String> exclude, St
     }
 
     boolean matches(ReaderStore.Book book) {
+        return matches(book, false);
+    }
+
+    boolean couldMatch(ReaderStore.Book book) {
+        return matches(book, true);
+    }
+
+    boolean needsMetadata(ReaderStore.Book book) {
+        return (!author.isEmpty() && book.author().isEmpty())
+                || ((!include.isEmpty() || !exclude.isEmpty()) && book.tags().isEmpty());
+    }
+
+    private boolean matches(ReaderStore.Book book, boolean allowUnknown) {
         if (!title.isEmpty() && !key(book.title()).contains(key(title))) return false;
         if (!blockedTitle.isEmpty() && key(book.title()).contains(key(blockedTitle))) return false;
-        if (!author.isEmpty() && !key(book.author()).contains(key(author))) return false;
-        if (include.isEmpty() && exclude.isEmpty()) return true;
+        if (!author.isEmpty() && !(allowUnknown && book.author().isEmpty())
+                && !key(book.author()).contains(key(author))) return false;
+        if ((allowUnknown && book.tags().isEmpty()) || (include.isEmpty() && exclude.isEmpty())) return true;
         Set<String> actual = new HashSet<>();
         for (String tag : book.tags()) actual.add(key(tag));
         for (String tag : exclude) if (actual.contains(key(tag))) return false;
