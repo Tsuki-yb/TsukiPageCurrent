@@ -2268,21 +2268,12 @@ public final class MainActivity extends Activity {
         int ink = reader ? ReaderUi.NIGHT_TEXT : palette.accent();
         int fill = reader ? ReaderUi.NIGHT_SURFACE : palette.surface();
         int edge = reader ? ReaderUi.NIGHT_OUTLINE : palette.outline();
-        View shortcut;
-        if (reader) {
-            shortcut = iconButton(R.drawable.ic_scroll_top, ink, "回到顶部", goTop);
-        } else {
-            TextView text = button("回到顶部", false, goTop);
-            text.setTextColor(ink);
-            text.setPadding(dp(12), dp(5), dp(12), dp(5));
-            addButtonIcon(text, R.drawable.ic_scroll_top, ink);
-            shortcut = text;
-        }
+        android.widget.ImageButton shortcut = iconButton(R.drawable.ic_scroll_top, ink, "回到顶部", goTop);
         shortcut.setId(R.id.scroll_to_top);
         shortcut.setBackground(touch(fill, ReaderUi.RADIUS, edge));
         shortcut.setElevation(dp(3));
         shortcut.setVisibility(View.GONE);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(reader ? dp(48) : -2, dp(48),
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.BOTTOM | Gravity.END);
         position.setMarginEnd(dp(14));
         position.bottomMargin = dp(12);

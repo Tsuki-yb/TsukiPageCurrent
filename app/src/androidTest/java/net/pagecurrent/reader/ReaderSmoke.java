@@ -634,6 +634,11 @@ public final class ReaderSmoke extends Instrumentation {
             verify(locate(activity, top) == null, "shortcut hidden at the top of discovery");
             runOnMainSync(() -> strip(activity).jump(6, 0));
             await(() -> locate(activity, top) != null, "discovery shortcut appears");
+            verifyTopArrow(locate(activity, top), "discovery");
+            await(() -> {
+                View arrow = locate(activity, top);
+                return arrow != null && arrow.getWidth() > 0 && displayedBitmap(activity, 6) != null;
+            }, "arrow and cover have rendered");
             screenshot(activity, "qa-home-top-shortcut.png");
             click(activity, top, false);
             await(() -> new PageStrip.Viewport(-1, 0).equals(browseViewport(activity))
@@ -642,6 +647,7 @@ public final class ReaderSmoke extends Instrumentation {
             await(() -> locate(activity, exact("目录")) != null, "reader opens");
             runOnMainSync(() -> strip(activity).jump(6, 0));
             await(() -> locate(activity, top) != null, "reader shortcut appears");
+            verifyTopArrow(locate(activity, top), "reader");
             click(activity, top, false);
             await(() -> new PageStrip.Viewport(0, 0).equals(browseViewport(activity)), "reader jumps to page one");
             runOnMainSync(activity::onBackPressed);
@@ -668,10 +674,16 @@ public final class ReaderSmoke extends Instrumentation {
             if (panel != null) panel.scrollTo(0, 4000);
         });
         await(() -> locate(activity, top) != null, name + ": shortcut appears");
+        verifyTopArrow(locate(activity, top), name);
         click(activity, top, false);
         await(() -> locate(activity, top) == null, name + ": shortcut hides at the top");
         View panel = locate(activity, view -> view instanceof android.widget.ScrollView);
         verify(panel != null && panel.getScrollY() == 0, name + ": scroll position reset");
+    }
+
+    private void verifyTopArrow(View control, String page) {
+        verify(control instanceof android.widget.ImageButton arrow && arrow.getDrawable() != null
+                && "回到顶部".contentEquals(arrow.getContentDescription()), page + ": accessible icon-only shortcut");
     }
 
     private void verifyScrollingHeader(Context context) throws Exception {
