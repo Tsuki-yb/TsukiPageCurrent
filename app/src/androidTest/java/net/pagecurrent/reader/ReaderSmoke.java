@@ -168,6 +168,12 @@ public final class ReaderSmoke extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            if (scenario.equals("cover-grid")) {
+                verifyCoverGrid(context);
+                result.putString("stream", "\nPASS cover-grid: equal-height two- and three-column crops, clipped corners and outlined frames\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("covers")) {
                 verifyCoverThumbnails(context);
                 result.putString("stream", "\nPASS covers: local resume crop, cached favorites, visible-only fallback and offline placeholder\n");
@@ -594,6 +600,120 @@ public final class ReaderSmoke extends Instrumentation {
         } finally {
             bitmap.recycle();
         }
+    }
+
+    private void verifyCoverGrid(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.appearance(ReaderUi.Appearance.DARK);
+        store.previews(true);
+        store.clear("reading");
+        store.recommendation(ReaderStore.Query.HOME);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE + """
+                def search(*args):
+                    items = [dict(id=str(n), title='封面比例验收 ' + str(n), tags=['QA'], author='验收作者')
+                             for n in (301, 302, 303, 304, 305, 306)]
+                    return _json(dict(items=items, next=0))
+
+                def fetch_preview(album_id, target):
+                    offset = (int(album_id) - 301) % 3
+                    size = [(720, 260), (360, 1250), (510, 510)][offset]
+                    ink = ['#473334', '#242c2b', '#34324a'][offset]
+                    accent = ['#f5ab97', '#a8d2a7', '#bcb5e9'][offset]
+                    image = Image.new('RGB', size, ink)
+                    draw = ImageDraw.Draw(image)
+                    w, h = size
+                    draw.rectangle((w*2//5, h//10, w*3//5, min(h-1, w*4//3)), fill=accent)
+                    draw.text((w*2//5 + 4, h//8), 'TPC ' + album_id, fill=ink, font_size=25)
+                    image.save(target, format='PNG')
+                    return _json(dict(url='https://example.test/cover/' + album_id, scramble=1))
+                """, fixture.get("__dict__"));
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        for (int columns : new int[]{2, 3}) {
+            store.columns(columns);
+            MainActivity activity = (MainActivity) startActivitySync(intent);
+            try {
+                await(() -> java.util.stream.IntStream.range(0, columns)
+                                .allMatch(position -> displayedBitmap(activity, position) != null),
+                        "cover grid " + columns + " draws all columns");
+                AtomicReference<String> failure = new AtomicReference<>();
+                runOnMainSync(() -> failure.set(coverGridError(activity, columns)));
+                verify(failure.get() == null, failure.get());
+                captureCoverCorners(activity, columns);
+                verify(fixture.get("body_calls").toInt() == 0 && fixture.get("catalogue_calls").toInt() == 0,
+                        "displaying the grid only requests previews");
+            } finally { runOnMainSync(activity::finish); }
+        }
+    }
+
+    private void captureCoverCorners(MainActivity activity, int columns) throws Exception {
+        Rect[] covers = new Rect[columns];
+        AtomicReference<Bitmap> captured = new AtomicReference<>();
+        runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            PageStrip strip = strip(activity);
+            for (int column = 0; column < columns; column++) {
+                View cover = find(strip.tileView(column), view -> view instanceof ImageView image
+                        && image.getDrawable() instanceof BitmapDrawable);
+                Rect frame = new Rect();
+                cover.getDrawingRect(frame);
+                content.offsetDescendantRectToMyCoords(cover, frame);
+                covers[column] = frame;
+            }
+            Bitmap buffer = Bitmap.createBitmap(content.getWidth(), content.getHeight(), Bitmap.Config.ARGB_8888);
+            content.draw(new Canvas(buffer));
+            captured.set(buffer);
+        });
+        Bitmap screen = captured.get();
+        int background = ReaderUi.palette(activity).paper();
+        boolean rounded = true;
+        for (Rect cover : covers) {
+            rounded &= screen.getPixel(cover.left + 1, cover.top + 1) == background
+                    && screen.getPixel(cover.right - 2, cover.top + 1) == background
+                    && screen.getPixel(cover.centerX(), cover.top) != background;
+        }
+        saveScreenshot(activity, "qa-cover-grid-" + columns + ".png", screen);
+        verify(rounded, "rendered covers have clipped corners and a visible top edge");
+    }
+
+    private String coverGridError(MainActivity activity, int columns) {
+        PageStrip strip = strip(activity);
+        Rect row = new Rect();
+        int height = 0;
+        for (int column = 0; column < columns; column++) {
+            View tile = strip.tileView(column);
+            if (tile == null) return "Cover tile missing: " + column;
+            ImageView cover = (ImageView) find(tile, view -> view instanceof ImageView image
+                    && image.getDrawable() instanceof BitmapDrawable);
+            if (cover == null) return "Cover not decoded: " + column;
+            View frame = (View) cover.getParent();
+            if (!frame.getClipToOutline() || frame.getForeground() == null) {
+                return "Cover frame is not clipped and outlined: " + column;
+            }
+            Rect bounds = new Rect();
+            cover.getDrawingRect(bounds);
+            strip.offsetDescendantRectToMyCoords(cover, bounds);
+            if (column == 0) {
+                height = bounds.height();
+                row.set(bounds);
+            }
+            if (height != bounds.height() || row.top != bounds.top || row.bottom != bounds.bottom) {
+                return "Cover row is not aligned: " + column + " " + bounds + " vs " + row;
+            }
+            Drawable image = cover.getDrawable();
+            android.graphics.RectF fitted = new android.graphics.RectF(0, 0, image.getIntrinsicWidth(), image.getIntrinsicHeight());
+            cover.getImageMatrix().mapRect(fitted);
+            if (fitted.left > 1 || fitted.top > 1 || fitted.right < cover.getWidth() - 1
+                    || fitted.bottom < cover.getHeight() - 1) {
+                return "Empty bands in cover " + column + ": " + fitted;
+            }
+        }
+        return null;
     }
 
     private void verifyTopControls(Context context) throws Exception {
@@ -1721,7 +1841,10 @@ public final class ReaderSmoke extends Instrumentation {
             captured.set(image);
         });
         Bitmap image = captured.get();
-        if (image == null) return;
+        if (image != null) saveScreenshot(activity, name, image);
+    }
+
+    private void saveScreenshot(Activity activity, String name, Bitmap image) throws Exception {
         File outputDir = activity.getExternalFilesDir("qa");
         if (outputDir == null) outputDir = activity.getCacheDir();
         try (FileOutputStream output = new FileOutputStream(new File(outputDir, name))) {

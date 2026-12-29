@@ -2,7 +2,9 @@ package net.pagecurrent.reader;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Path;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -39,6 +41,9 @@ final class PageStrip extends RecyclerView {
         default java.util.List<String> tags(int position) { return java.util.Collections.emptyList(); }
         default void searchTag(String tag) {}
     }
+
+    private static final int COVER_GUTTER = 4;
+    private static final int COVER_RADIUS = 9;
 
     private final ReaderRepository repo;
     private final Executor decoder;
@@ -313,10 +318,10 @@ final class PageStrip extends RecyclerView {
             root = (FrameLayout) itemView;
             RecyclerView.LayoutParams frameParams = new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT);
-            if (browse) frameParams.setMargins(dp(4), dp(3), dp(4), dp(9));
+            if (browse) frameParams.setMargins(dp(COVER_GUTTER), dp(3), dp(COVER_GUTTER), dp(9));
             root.setLayoutParams(frameParams);
             art = new Artwork(getContext());
-            art.setScaleType(browse ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.FIT_XY);
+            art.setScaleType(browse ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_XY);
             art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
             FrameLayout artwork = browse ? new FrameLayout(getContext()) : root;
@@ -342,7 +347,10 @@ final class PageStrip extends RecyclerView {
                 root.setClipToOutline(true);
                 LinearLayout gallery = new LinearLayout(getContext());
                 gallery.setOrientation(LinearLayout.VERTICAL);
-                artwork.setBackgroundColor(ReaderUi.palette(getContext()).tonal());
+                ReaderUi.Palette palette = ReaderUi.palette(getContext());
+                artwork.setBackground(ReaderUi.shape(getContext(), palette.tonal(), COVER_RADIUS, 0));
+                artwork.setClipToOutline(true);
+                artwork.setForeground(ReaderUi.shape(getContext(), Color.TRANSPARENT, COVER_RADIUS, palette.inputOutline()));
                 artwork.setVisibility(showImages ? VISIBLE : GONE);
                 gallery.addView(artwork, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
                         LayoutParams.WRAP_CONTENT));
@@ -455,11 +463,41 @@ final class PageStrip extends RecyclerView {
     }
 
     private final class Artwork extends ImageView {
+        private final Path coverClip = browse ? new Path() : null;
         float aspect = ReaderRepository.COVER_ASPECT;
+
         Artwork(Context context) { super(context); }
+
+        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            if (coverClip != null) {
+                coverClip.reset();
+                int radius = dp(COVER_RADIUS);
+                coverClip.addRoundRect(0, 0, width, height, radius, radius, Path.Direction.CW);
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (coverClip == null || canvas.isHardwareAccelerated()) {
+                super.onDraw(canvas);
+                return;
+            }
+            int saved = canvas.save();
+            canvas.clipPath(coverClip);
+            super.onDraw(canvas);
+            canvas.restoreToCount(saved);
+        }
+
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec);
-            int height = showImages ? Math.max(1, Math.round(width * aspect)) : dp(78);
+            int aspectWidth = width;
+            if (browse) {
+                int gridWidth = layout.getWidth() - PageStrip.this.getPaddingLeft() - PageStrip.this.getPaddingRight();
+                int columnWidth = gridWidth / columns - 2 * dp(COVER_GUTTER);
+                // Divide the grid once so different span widths cannot round to different heights.
+                if (columnWidth > 0) aspectWidth = columnWidth;
+            }
+            int height = showImages ? Math.max(1, Math.round(aspectWidth * aspect)) : dp(78);
             setMeasuredDimension(width, height);
         }
     }
