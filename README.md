@@ -6,6 +6,8 @@ Android 客户端的新版界面与组件说明见 [月流界面设计](DESIGN.m
 
 外观默认深色，可在「设置 → 应用主题」切换到浅色或跟随系统。
 
+发现、书架、设置和缓存页的页头随列表滚动。长页面滑过一段距离后，右下角会出现「回到顶部」。
+
 月流（TPC）是一款原生 Android 漫画阅读器。支持多条件搜索、按阅读习惯调整的本机推荐、离线阅读和 PDF 导出。
 
 **[旧版 Android APK（1.3.5 RC1）](https://github.com/Tsuki-yb/TsukiPageCurrent/raw/ba31140454cdab8c8f66bdf06af694ad9ed34c68/TPC-1.3.5-rc1.apk)** · [1.3.5 RC1 发布与校验](https://github.com/Tsuki-yb/TsukiPageCurrent/releases/tag/v1.3.5-rc1) · [MIT 许可证](LICENSE)

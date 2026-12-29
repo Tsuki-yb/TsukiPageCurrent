@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 public final class MainActivity extends Activity {
     private static final String[] MODES = {"all", "title", "tag", "author", "work", "character", "id"};
@@ -251,6 +252,7 @@ public final class MainActivity extends Activity {
         inputRow.setBackground(ReaderUi.input(this, palette.surface()));
         inputRow.addView(icon(R.drawable.ic_search, palette.secondary()), new LinearLayout.LayoutParams(dp(20), dp(20)));
         EditText input = new EditText(this);
+        input.setId(R.id.discover_input);
         input.setSingleLine(true);
         input.setTextColor(palette.text());
         input.setHintTextColor(palette.secondary());
@@ -284,9 +286,13 @@ public final class MainActivity extends Activity {
         history.setBackground(touch(Color.TRANSPARENT, 14, 0));
         inputRow.addView(history, new LinearLayout.LayoutParams(dp(54), dp(48)));
         inputRow.addView(button("搜索", true, () -> submit(input)), new LinearLayout.LayoutParams(dp(60), dp(48)));
+        boolean[] editing = {false};
         input.setOnFocusChangeListener((view, focused) -> {
-            titleBar.setVisibility(focused ? View.GONE : View.VISIBLE);
-            if (masthead != null) masthead.setVisibility(focused ? View.GONE : View.VISIBLE);
+            if (focused) editing[0] = true;
+            if (discoveryWidth < 600) {
+                titleBar.setVisibility(focused ? View.GONE : View.VISIBLE);
+                if (masthead != null) masthead.setVisibility(focused ? View.GONE : View.VISIBLE);
+            }
         });
         input.setOnEditorActionListener((view, action, event) -> {
             if (action == EditorInfo.IME_ACTION_SEARCH || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
@@ -373,7 +379,22 @@ public final class MainActivity extends Activity {
         lead.addView(discoveryEmpty);
         strip.setHeader(lead);
         FrameLayout catalogue = new FrameLayout(this);
-        catalogue.addView(strip, new FrameLayout.LayoutParams(contentWidth(catalogueWidth), -1, Gravity.CENTER));
+        PageStrip covers = strip;
+        catalogue.addView(covers, new FrameLayout.LayoutParams(contentWidth(catalogueWidth), -1, Gravity.CENTER));
+        addTopControl(catalogue, covers, covers::computeVerticalScrollOffset, () -> {
+            hideKeyboard(root);
+            root.requestFocus();
+            covers.jump(DISCOVERY_HEADER, 0);
+        }, false);
+        catalogue.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom - top < oldBottom - oldTop && editing[0] && input.isAttachedToWindow()) {
+                input.post(() -> {
+                    if (input.isAttachedToWindow() && !input.hasFocus()) input.requestFocus();
+                });
+            } else if (bottom - top > oldBottom - oldTop) {
+                editing[0] = input.hasFocus();
+            }
+        });
         root.addView(catalogue, flexible());
         paging = label("", 13, palette.secondary(), false);
         paging.setGravity(Gravity.CENTER);
@@ -526,9 +547,12 @@ public final class MainActivity extends Activity {
     private void searchHistory() {
         hideKeyboard(root);
         ScrollView scroll = new ScrollView(this);
-        LinearLayout entries = insetColumn(16, 8, 4);
+        LinearLayout entries = insetColumn(16, 8, 12);
         scroll.addView(entries);
-        AlertDialog dialog = dialog().setTitle("搜索历史").setView(scroll)
+        FrameLayout history = new FrameLayout(this);
+        history.addView(scroll, new FrameLayout.LayoutParams(-1, -2));
+        addTopControl(history, scroll, scroll::getScrollY, () -> scroll.scrollTo(0, 0), false);
+        AlertDialog dialog = dialog().setTitle("搜索历史").setView(history)
                 .setNegativeButton("关闭", null)
                 .setPositiveButton("查看全部", (d, which) -> navigate(() -> {
                     libraryTab = "queries";
@@ -727,9 +751,7 @@ public final class MainActivity extends Activity {
 
     private void library() {
         reset("library");
-        root.addView(pageBar("我的书架", null));
-        LinearLayout column = insetColumn(16, 6, 6);
-        root.addView(centered(column, 760));
+        LinearLayout column = panelScroll(6, "我的书架", null);
         LinearLayout tabs = row();
         tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
         String[] keys = {"favorites", "reading", "queries", "offline"};
@@ -790,11 +812,7 @@ public final class MainActivity extends Activity {
             }));
             column.addView(options);
         }
-        LinearLayout content = panelScroll(6);
-        ((ScrollView) content.getParent()).setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
-            for (CoverThumbnail cover : favoriteCovers) syncFavoriteCover(cover);
-        });
-        content.addView(entries);
+        column.addView(entries);
         renderLibrary(entries, libraryFilters.getOrDefault(libraryTab, ""));
         nav("library");
         restorePanelPosition();
@@ -1092,8 +1110,7 @@ public final class MainActivity extends Activity {
 
     private void settings() {
         reset("settings");
-        root.addView(pageBar("阅读设置", null));
-        LinearLayout column = panelScroll(6);
+        LinearLayout column = panelScroll(6, "阅读设置", null);
         section(column, "外观");
         ReaderUi.Appearance appearance = store.appearance();
         ReaderUi.Appearance[] choices = ReaderUi.Appearance.values();
@@ -1289,8 +1306,7 @@ public final class MainActivity extends Activity {
 
     private void cacheManager() {
         reset("cache");
-        root.addView(pageBar("缓存管理", this::onBackPressed));
-        LinearLayout column = panelScroll();
+        LinearLayout column = panelScroll(6, "缓存管理", this::onBackPressed);
         TextView summary = label("正在读取缓存…", 13, palette.secondary(), false);
         column.addView(summary);
         gap(column, 10);
@@ -1591,7 +1607,14 @@ public final class MainActivity extends Activity {
                 return new PageStrip.Tile("", "", "第 " + (position + 1) + " 页", value.pages().get(position).media());
             }
         }, false, true, 1, store.readerAhead() < 0 ? 2 : store.readerAhead(), position -> toggleChrome(), this::readerWindow);
-        root.addView(strip, flexible());
+        PageStrip pages = strip;
+        FrameLayout reading = new FrameLayout(this);
+        reading.addView(pages, new FrameLayout.LayoutParams(-1, -1));
+        addTopControl(reading, pages, pages::computeVerticalScrollOffset, () -> {
+            resumeAt = null;
+            pages.jump(0, 0);
+        }, true);
+        root.addView(reading, flexible());
         readerControls = insetColumn(12, 7, 7);
         readerControls.setBackgroundColor(ReaderUi.NIGHT_SURFACE);
         readerProgress = progressLine();
@@ -2123,8 +2146,7 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(config);
         boolean changed = applyAppearance(config);
         if (anchor != null) restoreProgress(anchor);
-        if (screen.equals("discover") && (changed || config.screenWidthDp != discoveryWidth
-                || config.screenHeightDp != discoveryHeight)) {
+        if (screen.equals("discover") && (changed || config.screenWidthDp != discoveryWidth)) {
             rememberDiscoveryViewport();
             discover();
         } else if (screen.equals("library")) {
@@ -2219,10 +2241,74 @@ public final class MainActivity extends Activity {
         LinearLayout column = insetColumn(16, top, 20);
         int width = screen.equals("reader") ? -1 : contentWidth(760);
         scroll.addView(column, new ScrollView.LayoutParams(width, -2, Gravity.CENTER_HORIZONTAL));
-        root.addView(scroll, flexible());
+        FrameLayout pane = new FrameLayout(this);
+        pane.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        if (screen.equals("library") || screen.equals("settings") || screen.equals("cache")) {
+            addTopControl(pane, scroll, scroll::getScrollY, () -> {
+                hideKeyboard(root);
+                root.requestFocus();
+                scroll.scrollTo(0, 0);
+            }, false);
+        }
+        root.addView(pane, flexible());
         activePanel = scroll;
         activePanelKey = screen.equals("library") ? "library:" + libraryTab : screen;
         return column;
+    }
+
+    private LinearLayout panelScroll(int top, String title, Runnable back) {
+        LinearLayout column = panelScroll(top);
+        LinearLayout heading = pageBar(title, back);
+        heading.setPadding(0, dp(4), 0, dp(4));
+        column.addView(heading);
+        return column;
+    }
+
+    private void addTopControl(FrameLayout pane, View content, IntSupplier distance, Runnable goTop, boolean reader) {
+        int ink = reader ? ReaderUi.NIGHT_TEXT : palette.accent();
+        int fill = reader ? ReaderUi.NIGHT_SURFACE : palette.surface();
+        int edge = reader ? ReaderUi.NIGHT_OUTLINE : palette.outline();
+        View shortcut;
+        if (reader) {
+            shortcut = iconButton(R.drawable.ic_scroll_top, ink, "回到顶部", goTop);
+        } else {
+            TextView text = button("回到顶部", false, goTop);
+            text.setTextColor(ink);
+            text.setPadding(dp(12), dp(5), dp(12), dp(5));
+            addButtonIcon(text, R.drawable.ic_scroll_top, ink);
+            shortcut = text;
+        }
+        shortcut.setId(R.id.scroll_to_top);
+        shortcut.setBackground(touch(fill, ReaderUi.RADIUS, edge));
+        shortcut.setElevation(dp(3));
+        shortcut.setVisibility(View.GONE);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(reader ? dp(48) : -2, dp(48),
+                Gravity.BOTTOM | Gravity.END);
+        position.setMarginEnd(dp(14));
+        position.bottomMargin = dp(12);
+        pane.addView(shortcut, position);
+
+        Runnable update = () -> {
+            int threshold = Math.max(dp(240), Math.min(dp(480), content.getHeight() * 3 / 4));
+            boolean shown = content.canScrollVertically(-1) && distance.getAsInt() >= threshold;
+            int visibility = shown ? View.VISIBLE : View.GONE;
+            if (shortcut.getVisibility() != visibility) shortcut.setVisibility(visibility);
+        };
+        content.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> update.run());
+        if (content instanceof androidx.recyclerview.widget.RecyclerView list) {
+            list.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+                @Override public void onScrolled(androidx.recyclerview.widget.RecyclerView view, int dx, int dy) {
+                    update.run();
+                }
+            });
+        } else {
+            content.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+                update.run();
+                if (view == activePanel && screen.equals("library")) {
+                    for (CoverThumbnail cover : favoriteCovers) syncFavoriteCover(cover);
+                }
+            });
+        }
     }
 
     private int contentWidth(int maximumDp) {
@@ -2230,12 +2316,6 @@ public final class MainActivity extends Activity {
         boolean navigable = screen.equals("discover") || screen.equals("library") || screen.equals("settings");
         if (navigable && available >= 600) available -= 77;
         return available > maximumDp ? dp(maximumDp) : -1;
-    }
-
-    private View centered(View content, int maximumDp) {
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.addView(content, new FrameLayout.LayoutParams(contentWidth(maximumDp), -2, Gravity.CENTER_HORIZONTAL));
-        return wrap;
     }
 
     private void restorePanelPosition() {

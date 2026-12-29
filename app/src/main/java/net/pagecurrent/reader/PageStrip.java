@@ -95,7 +95,6 @@ final class PageStrip extends RecyclerView {
         setBackgroundColor(browse ? ReaderUi.palette(getContext()).paper() : ReaderUi.NIGHT);
         if (browse) {
             setPadding(dp(12), 0, dp(12), 0);
-            setPreserveFocusAfterLayout(false);
         }
         tiles = new Adapter<>() {
             @NonNull @Override public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
@@ -205,8 +204,14 @@ final class PageStrip extends RecyclerView {
     boolean restoringAnchor() { return anchorPosition != NO_POSITION; }
     boolean consumeDrag() { boolean value = dragged; dragged = false; return value; }
 
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (browse) setPreserveFocusAfterLayout(true);
+    }
+
     void jump(int position, int offset) {
         stopScroll();
+        if (browse) setPreserveFocusAfterLayout(false);
         anchorPosition = NO_POSITION;
         layout.scrollToPositionWithOffset(position + headerCount(), offset);
         scheduleWindow();

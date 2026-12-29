@@ -138,6 +138,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("top-controls")) {
+                verifyTopControls(context);
+                result.putString("stream", "\nPASS top-controls: discovery, reader, shelf tabs, settings and cache navigation\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("scroll-header")) {
                 verifyScrollingHeader(context);
                 result.putString("stream", "\nPASS scroll-header: header scrolls away, book and navigation return, tab jumps to search\n");
@@ -590,6 +596,84 @@ public final class ReaderSmoke extends Instrumentation {
         }
     }
 
+    private void verifyTopControls(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.appearance(ReaderUi.Appearance.DARK);
+        store.columns(2);
+        store.previews(true);
+        store.readerAhead(0);
+        store.clear("reading");
+        store.clear("favorites");
+        store.clear("queries");
+        store.recommendation(ReaderStore.Query.HOME);
+        File cacheRoot = new File(context.getFilesDir(), "book-cache");
+        BookCache cache = BookCache.open(cacheRoot, new File(context.getCacheDir(), "pages"), 30);
+        cache.clear(null, null);
+        for (int id = 50; id < 70; id++) {
+            ReaderStore.Book book = new ReaderStore.Book(String.valueOf(id), "回顶验收 " + id, java.util.Collections.emptyList());
+            store.toggle(book);
+            store.remember(new ReaderStore.Progress(book, 0, 8, 0));
+            store.remember(new ReaderStore.Query("回顶历史 " + id, "all", "tf", "a"));
+            cache.saveJson(book.id(), "index.json", new JSONObject().put("id", book.id()).put("title", book.title()),
+                    book, cache.epoch());
+        }
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE
+                .replace("numbers = (1,) if page == 1 else range(2, 13)", "numbers = range(1, 13)")
+                .replace("numbers = (1, 2) if chapter_id == '1' else (3,)", "numbers = range(1, 9)"), fixture.get("__dict__"));
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        Predicate<View> top = view -> view.getId() == R.id.scroll_to_top;
+        try {
+            await(() -> locate(activity, exact("离线验收样例 1")) != null, "cover list ready");
+            verify(locate(activity, top) == null, "shortcut hidden at the top of discovery");
+            runOnMainSync(() -> strip(activity).jump(6, 0));
+            await(() -> locate(activity, top) != null, "discovery shortcut appears");
+            screenshot(activity, "qa-home-top-shortcut.png");
+            click(activity, top, false);
+            await(() -> new PageStrip.Viewport(-1, 0).equals(browseViewport(activity))
+                    && locate(activity, top) == null, "discovery jumps to the header");
+            click(activity, exact("离线验收样例 1"), true);
+            await(() -> locate(activity, exact("目录")) != null, "reader opens");
+            runOnMainSync(() -> strip(activity).jump(6, 0));
+            await(() -> locate(activity, top) != null, "reader shortcut appears");
+            click(activity, top, false);
+            await(() -> new PageStrip.Viewport(0, 0).equals(browseViewport(activity)), "reader jumps to page one");
+            runOnMainSync(activity::onBackPressed);
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            verifyPanelTop(activity, "favorites");
+            click(activity, exact("观看历史"), false);
+            verifyPanelTop(activity, "reading history");
+            click(activity, view -> view instanceof TextView text && "搜索历史".contentEquals(text.getText()), false);
+            verifyPanelTop(activity, "search history");
+            click(activity, view -> view.getId() == R.id.nav_settings, false);
+            verifyPanelTop(activity, "settings");
+            click(activity, exact("缓存管理"), true);
+            await(() -> locate(activity, exact("回顶验收 50")) != null, "cache list ready");
+            verifyPanelTop(activity, "cache manager");
+            verify(locate(activity, view -> view.getId() == R.id.nav_back) != null, "cache title and back action restored");
+        } finally { runOnMainSync(activity::finish); }
+    }
+
+    private void verifyPanelTop(MainActivity activity, String name) {
+        Predicate<View> top = view -> view.getId() == R.id.scroll_to_top;
+        verify(locate(activity, top) == null, name + ": hidden at start");
+        runOnMainSync(() -> {
+            View panel = find(activity.getWindow().getDecorView(), view -> view instanceof android.widget.ScrollView);
+            if (panel != null) panel.scrollTo(0, 4000);
+        });
+        await(() -> locate(activity, top) != null, name + ": shortcut appears");
+        click(activity, top, false);
+        await(() -> locate(activity, top) == null, name + ": shortcut hides at the top");
+        View panel = locate(activity, view -> view instanceof android.widget.ScrollView);
+        verify(panel != null && panel.getScrollY() == 0, name + ": scroll position reset");
+    }
+
     private void verifyScrollingHeader(Context context) throws Exception {
         ReaderStore store = new ReaderStore(context);
         store.acceptNotice();
@@ -734,12 +818,29 @@ public final class ReaderSmoke extends Instrumentation {
             verify(locate(activity, view -> view.getId() == R.id.nav_discover && view.isSelected()) != null,
                     "discover selection missing");
             screenshot(activity, "qa-large-discovery.png");
+            Rect field = new Rect();
             runOnMainSync(() -> {
-                View input = find(activity.getWindow().getDecorView(), view -> view instanceof EditText field
-                        && "名称/标签/ID".contentEquals(field.getHint()));
-                if (input != null) input.requestFocus();
+                View input = activity.findViewById(R.id.discover_input);
+                if (input != null) input.getGlobalVisibleRect(field);
             });
-            verify(locate(activity, exact("月流")) == null, "masthead occupies search space while typing");
+            verify(!field.isEmpty(), "search field is visible");
+            long touchTime = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(touchTime, touchTime, MotionEvent.ACTION_DOWN,
+                    field.centerX(), field.centerY(), 0);
+            MotionEvent up = MotionEvent.obtain(touchTime, touchTime + 30, MotionEvent.ACTION_UP,
+                    field.centerX(), field.centerY(), 0);
+            try { sendPointerSync(down); sendPointerSync(up); }
+            finally { down.recycle(); up.recycle(); }
+            await(() -> locate(activity, view -> view.getId() == R.id.discover_input
+                    && view.hasFocus()) != null, "the tapped search field gains focus");
+            SystemClock.sleep(700);
+            sendStringSync("qa");
+            await(() -> locate(activity, view -> view instanceof EditText input
+                    && input.getId() == R.id.discover_input && "qa".contentEquals(input.getText())) != null,
+                    "the search field accepts keyboard input after the window resizes");
+            if (activity.getResources().getConfiguration().screenWidthDp < 600) {
+                verify(locate(activity, exact("月流")) == null, "masthead hides while typing on a compact screen");
+            }
             click(activity, view -> view.getId() == R.id.nav_library, false);
             verify(locate(activity, exact("还没有收藏")) != null
                     && locate(activity, view -> view.getId() == R.id.nav_library && view.isSelected()) != null,
