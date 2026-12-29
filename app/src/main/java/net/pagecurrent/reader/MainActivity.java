@@ -104,7 +104,8 @@ public final class MainActivity extends Activity {
     private String draft = "";
     private int next = 1;
     private int lastRequest;
-    private int searchPosition;
+    private static final int DISCOVERY_HEADER = -1;
+    private int searchPosition = DISCOVERY_HEADER;
     private int searchOffset;
     private boolean searching;
     private boolean searchFailed;
@@ -238,10 +239,11 @@ public final class MainActivity extends Activity {
         discoveryHeight = getResources().getConfiguration().screenHeightDp;
         LinearLayout titleBar = pageBar(getString(R.string.brand_chinese),
                 backStack.isEmpty() ? null : this::onBackPressed);
-        root.addView(titleBar);
-        LinearLayout header = insetColumn(16, 10, 6);
+        LinearLayout lead = insetColumn(0, 0, 0);
+        lead.addView(titleBar);
+        LinearLayout header = insetColumn(4, 10, 6);
         int catalogueWidth = store.columns() == 1 ? 590 : 920;
-        root.addView(centered(header, catalogueWidth));
+        lead.addView(header);
         View masthead = discoveryMasthead();
         LinearLayout inputRow = row();
         inputRow.setPadding(dp(12), dp(4), dp(4), dp(4));
@@ -358,16 +360,20 @@ public final class MainActivity extends Activity {
             }
         }, true, store.previews(), store.columns(), store.columns() * store.previewRows(),
                 position -> openBook(results.get(position)), this::discoveryWindow);
-        FrameLayout catalogue = new FrameLayout(this);
-        catalogue.addView(strip, new FrameLayout.LayoutParams(contentWidth(catalogueWidth), -1, Gravity.CENTER));
         discoveryLoading = new android.widget.ProgressBar(this);
         discoveryLoading.setIndeterminateTintList(ColorStateList.valueOf(palette.accent()));
         discoveryLoading.setContentDescription("正在加载作品");
-        catalogue.addView(discoveryLoading, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
+        LinearLayout.LayoutParams spinner = new LinearLayout.LayoutParams(dp(30), dp(30));
+        spinner.gravity = Gravity.CENTER_HORIZONTAL;
+        spinner.topMargin = dp(30);
+        lead.addView(discoveryLoading, spinner);
         discoveryEmpty = label("", 16, palette.secondary(), true);
         discoveryEmpty.setGravity(Gravity.CENTER);
-        discoveryEmpty.setPadding(dp(16), dp(16), dp(16), dp(16));
-        catalogue.addView(discoveryEmpty, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        discoveryEmpty.setPadding(dp(16), dp(30), dp(16), dp(22));
+        lead.addView(discoveryEmpty);
+        strip.setHeader(lead);
+        FrameLayout catalogue = new FrameLayout(this);
+        catalogue.addView(strip, new FrameLayout.LayoutParams(contentWidth(catalogueWidth), -1, Gravity.CENTER));
         root.addView(catalogue, flexible());
         paging = label("", 13, palette.secondary(), false);
         paging.setGravity(Gravity.CENTER);
@@ -378,10 +384,10 @@ public final class MainActivity extends Activity {
             if (pendingRefresh != null) {
                 ReaderRepository.SearchPage page = pendingRefresh;
                 pendingRefresh = null;
-                searchPosition = 0;
+                searchPosition = DISCOVERY_HEADER;
                 searchOffset = 0;
                 applyFirstPage(page);
-                if (strip != null) strip.jump(0, 0);
+                if (strip != null) strip.jump(DISCOVERY_HEADER, 0);
                 updatePaging();
             } else if (!searching && discoveryNeedsRefresh()) startQuery(query, false);
             else if (!searching && (next != 0 || searchFailed)) loadSearch(true);
@@ -389,7 +395,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(paging);
         nav("discover");
-        if (!results.isEmpty()) strip.jump(Math.min(searchPosition, results.size() - 1), searchOffset);
+        strip.jump(Math.min(searchPosition, results.size() - 1), searchOffset);
         updatePaging();
     }
 
@@ -585,7 +591,7 @@ public final class MainActivity extends Activity {
         searching = false; searchFailed = false; showingSnapshot = false; personalFallback = false;
         pendingRefresh = null;
         results.clear(); resultIds.clear();
-        next = 1; lastRequest = 0; searchPosition = 0; searchOffset = 0;
+        next = 1; lastRequest = 0; searchPosition = DISCOVERY_HEADER; searchOffset = 0;
         if (value.isHome()) store.recommendation(value);
         else if (remember) store.remember(value);
         if (value.order().equals(ReaderStore.Query.PERSONAL)) personalDirty = false;
@@ -595,10 +601,18 @@ public final class MainActivity extends Activity {
 
     private void discoveryWindow() {
         if (!screen.equals("discover") || strip == null) return;
-        if (strip.first() >= 0) { searchPosition = strip.first(); searchOffset = strip.offset(); }
+        rememberDiscoveryViewport();
         if (strip.consumeForwardScroll() && !discoveryNeedsRefresh() && !searchFailed
                 && strip.last() >= 0 && strip.last() >= results.size() - 2) {
             loadSearch(false);
+        }
+    }
+
+    private void rememberDiscoveryViewport() {
+        PageStrip.Viewport viewport = strip == null ? null : strip.viewport();
+        if (viewport != null) {
+            searchPosition = viewport.position();
+            searchOffset = viewport.offset();
         }
     }
 
@@ -631,7 +645,7 @@ public final class MainActivity extends Activity {
                 searchFailureHint = networkHint(error);
             }
             else if (requested == 1) {
-                boolean awayFromTop = searchPosition > 0 || searchOffset != 0
+                boolean awayFromTop = searchPosition != DISCOVERY_HEADER || searchOffset != 0
                         || (strip != null && strip.getScrollState() != PageStrip.SCROLL_STATE_IDLE);
                 if (showingSnapshot && awayFromTop && !results.equals(page.items())) pendingRefresh = page;
                 else applyFirstPage(page);
@@ -1203,7 +1217,14 @@ public final class MainActivity extends Activity {
             text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(text);
             item.setOnClickListener(view -> {
-                if (!selected) { hideKeyboard(root); navigate(action); }
+                if (!selected) {
+                    hideKeyboard(root);
+                    navigate(action);
+                } else if (current.equals("discover") && strip != null) {
+                    hideKeyboard(root);
+                    root.requestFocus();
+                    strip.jump(DISCOVERY_HEADER, 0);
+                }
             });
             if (position != 0) {
                 if (expanded) gap(bar, 8);
@@ -1231,7 +1252,7 @@ public final class MainActivity extends Activity {
     }
 
     private void returnToDiscover() {
-        if (discoveryNeedsRefresh() && (results.isEmpty() || (searchPosition == 0 && searchOffset == 0))) {
+        if (discoveryNeedsRefresh() && (results.isEmpty() || (searchPosition == DISCOVERY_HEADER && searchOffset == 0))) {
             startQuery(query, false);
             return;
         }
@@ -1947,8 +1968,9 @@ public final class MainActivity extends Activity {
         int savedNext = next, savedRequest = lastRequest;
         boolean savedFailed = searchFailed, savedFallback = personalFallback;
         String savedFailure = searchFailureHint;
-        int position = strip != null && strip.first() >= 0 ? strip.first() : searchPosition;
-        int offset = strip != null && strip.first() >= 0 ? strip.offset() : searchOffset;
+        rememberDiscoveryViewport();
+        int position = searchPosition;
+        int offset = searchOffset;
         return () -> {
             if (searchSession != savedSession) {
                 if (searchJob != null) searchJob.cancel();
@@ -2103,10 +2125,7 @@ public final class MainActivity extends Activity {
         if (anchor != null) restoreProgress(anchor);
         if (screen.equals("discover") && (changed || config.screenWidthDp != discoveryWidth
                 || config.screenHeightDp != discoveryHeight)) {
-            if (strip != null && strip.first() >= 0) {
-                searchPosition = strip.first();
-                searchOffset = strip.offset();
-            }
+            rememberDiscoveryViewport();
             discover();
         } else if (screen.equals("library")) {
             library();

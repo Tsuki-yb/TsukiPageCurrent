@@ -138,6 +138,12 @@ public final class ReaderSmoke extends Instrumentation {
         Uri document = null;
         Context context = getTargetContext();
         try {
+            if (scenario.equals("scroll-header")) {
+                verifyScrollingHeader(context);
+                result.putString("stream", "\nPASS scroll-header: header scrolls away, book and navigation return, tab jumps to search\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (scenario.equals("theme")) {
                 verifyAppearance(context);
                 result.putString("stream", "\nPASS theme: default dark, light override, live system changes and retained navigation\n");
@@ -346,6 +352,8 @@ public final class ReaderSmoke extends Instrumentation {
             click(launched, exact("保存 PDF"), false);
             await(() -> validPdf(context, output), "saved and renderable PDF");
             click(launched, view -> view.getId() == R.id.nav_back, false);
+            click(launched, view -> view.getId() == R.id.nav_discover, false);
+            await(() -> locate(launched, exact("最多点赞")) != null, "return to the header before changing order");
             click(launched, exact("最多点赞"), false);
             selectDialogItem("为你推荐");
             await(() -> locate(launched, exact("收藏推荐验收")) != null, "personal recommendations based on favorite");
@@ -582,6 +590,69 @@ public final class ReaderSmoke extends Instrumentation {
         }
     }
 
+    private void verifyScrollingHeader(Context context) throws Exception {
+        ReaderStore store = new ReaderStore(context);
+        store.acceptNotice();
+        store.appearance(ReaderUi.Appearance.DARK);
+        store.previews(true);
+        store.columns(2);
+        store.recommendation(ReaderStore.Query.HOME);
+        ResultCache.open(new File(context.getCacheDir(), "result-pages")).clear();
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+        Python python = Python.getInstance();
+        PyObject fixture = python.getModule("jm_bridge");
+        python.getBuiltins().callAttr("exec", FIXTURE.replace("numbers = (1,) if page == 1 else range(2, 13)",
+                "numbers = range(1, 19)"), fixture.get("__dict__"));
+        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(context, MainActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) startActivitySync(intent);
+        try {
+            await(() -> locate(activity, exact("离线验收样例 1")) != null, "first cover under the header");
+            PageStrip.Viewport top = browseViewport(activity);
+            verify(top != null && top.position() == -1 && top.offset() == 0, "header is the first scroll item");
+            screenshot(activity, "qa-home-with-tools.png");
+            runOnMainSync(() -> strip(activity).smoothScrollBy(0, 1100));
+            await(() -> {
+                PageStrip.Viewport current = browseViewport(activity);
+                return current != null && current.position() >= 0 && locate(activity, exact("月流")) == null;
+            }, "cover scrolling removes the header");
+            await(() -> {
+                PageStrip.Viewport current = browseViewport(activity);
+                return current != null && current.position() >= 0;
+            }, "cover has a valid anchor");
+            runOnMainSync(() -> strip(activity).stopScroll());
+            PageStrip.Viewport covered = browseViewport(activity);
+            await(() -> displayedBitmap(activity, covered.position() + 2) != null, "visible cover is decoded");
+            screenshot(activity, "qa-home-covers.png");
+            click(activity, view -> view.getId() == R.id.nav_library, false);
+            runOnMainSync(activity::onBackPressed);
+            await(() -> covered.equals(browseViewport(activity)), "library return restores cover anchor");
+            click(activity, exact("离线验收样例 " + (covered.position() + 1)), true);
+            await(() -> locate(activity, exact("目录")) != null, "reading opens from the scrolled viewport");
+            runOnMainSync(activity::onBackPressed);
+            await(() -> covered.equals(browseViewport(activity)), "reader return restores cover anchor");
+            runOnMainSync(() -> strip(activity).smoothScrollBy(0, -1800));
+            await(() -> top.equals(browseViewport(activity)), "reverse scrolling restores the header");
+            runOnMainSync(() -> strip(activity).jump(6, 0));
+            await(() -> {
+                PageStrip.Viewport current = browseViewport(activity);
+                return current != null && current.position() == 6;
+            }, "move down before testing the tab shortcut");
+            click(activity, view -> view.getId() == R.id.nav_discover, false);
+            await(() -> top.equals(browseViewport(activity)) && locate(activity, exact("月流")) != null,
+                    "selected discover tab restores search tools");
+        } finally { runOnMainSync(activity::finish); }
+    }
+
+    private PageStrip.Viewport browseViewport(MainActivity activity) {
+        AtomicReference<PageStrip.Viewport> current = new AtomicReference<>();
+        runOnMainSync(() -> {
+            PageStrip list = strip(activity);
+            if (list != null) current.set(list.viewport());
+        });
+        return current.get();
+    }
+
     private void verifyAppearance(Context context) throws Exception {
         ReaderStore store = new ReaderStore(context);
         context.getSharedPreferences("pagecurrent", Context.MODE_PRIVATE).edit().remove("appearance").commit();
@@ -758,7 +829,7 @@ public final class ReaderSmoke extends Instrumentation {
             await(() -> locate(activity, exact("已显示全部结果")) != null, "only second tag has another page");
             runOnMainSync(() -> {
                 PageStrip list = (PageStrip) find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
-                verify(list.getAdapter().getItemCount() == 4, "union should have four unique IDs");
+                verify(list.getAdapter().getItemCount() == 5, "union should have four unique IDs and one full-width header");
             });
             click(activity, exact("已筛选"), false);
             selectDialogItem("全部含有");
@@ -1182,7 +1253,7 @@ public final class ReaderSmoke extends Instrumentation {
         runOnMainSync(() -> {
             PageStrip list = strip(activity);
             if (list == null) return;
-            View tile = list.getLayoutManager().findViewByPosition(position);
+            View tile = list.tileView(position);
             if (tile != null) {
                 View art = find(tile, view -> view instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable);
                 if (art instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable drawable) {
@@ -1274,11 +1345,11 @@ public final class ReaderSmoke extends Instrumentation {
             }
             click(activity, exact("最多点赞"), false);
             selectDialogItem("最新发布");
-            await(() -> firstResult(activity) != null && locate(activity, exact("最新发布 · 全部时间")) != null,
+            await(() -> firstResult(activity) != null && locate(activity, exact("最新发布")) != null,
                     750, "live latest recommendations");
             click(activity, exact("全部时间"), false);
             selectDialogItem("本周");
-            await(() -> firstResult(activity) != null && locate(activity, exact("最多浏览 · 本周")) != null,
+            await(() -> firstResult(activity) != null && locate(activity, exact("最多浏览")) != null && locate(activity, exact("本周")) != null,
                     750, "live weekly views");
             typeFilter(activity, "名称/标签/ID", liveAlbum);
             click(activity, exact("全站"), false);
@@ -1354,7 +1425,7 @@ public final class ReaderSmoke extends Instrumentation {
 
     private View firstResultNow(MainActivity activity) {
         View discovered = find(activity.getWindow().getDecorView(), view -> view instanceof PageStrip);
-        return discovered instanceof PageStrip list && list.getChildCount() > 0 ? list.getChildAt(0) : null;
+        return discovered instanceof PageStrip list ? list.tileView(0) : null;
     }
 
     private void selectDialogItem(String text) {
@@ -1404,7 +1475,7 @@ public final class ReaderSmoke extends Instrumentation {
                 def fetch_preview(album_id, target):
                     if album_id == '90':
                         first_started.set()
-                        assert allow_release.wait(10)
+                        assert allow_release.wait(30)
                     if album_id == '91':
                         second_started.set()
                     _draw(1, target)
@@ -1412,12 +1483,12 @@ public final class ReaderSmoke extends Instrumentation {
                 """, module.get("__dict__"));
         ReaderRepository repository = new ReaderRepository(context, 3, 1, 30);
         try {
-            runOnMainSync(() -> {
-                repository.image(ReaderRepository.Media.preview("90"), 4, (file, error) -> {});
-                repository.image(ReaderRepository.Media.preview("91"), 4, (file, error) -> {});
-            });
+            runOnMainSync(() -> repository.image(ReaderRepository.Media.preview("90"), 4, (file, error) -> {}));
             await(() -> module.get("first_started").callAttr("is_set").toBoolean(), "first background request");
-            runOnMainSync(() -> repository.image(ReaderRepository.Media.preview("92"), 1, (file, error) -> {}));
+            runOnMainSync(() -> {
+                repository.image(ReaderRepository.Media.preview("91"), 4, (file, error) -> {});
+                repository.image(ReaderRepository.Media.preview("92"), 1, (file, error) -> {});
+            });
             await(() -> new File(cacheRoot, "92/COVER/c-92.png").isFile(), "foreground slot available");
             verify(!module.get("second_started").callAttr("is_set").toBoolean(), "background limit exceeded");
             module.get("allow_release").callAttr("set");

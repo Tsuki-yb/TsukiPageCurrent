@@ -30,6 +30,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.IntConsumer;
 
 final class PageStrip extends RecyclerView {
+    record Viewport(int position, int offset) {}
+
     record Tile(String title, String detail, String label, ReaderRepository.Media media) {}
     interface Source {
         int size();
@@ -57,6 +59,7 @@ final class PageStrip extends RecyclerView {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean disposed;
     private boolean scrolledForward;
+    private View header;
     private View footer;
     private int knownWidth;
     private int anchorPosition = NO_POSITION;
@@ -75,7 +78,15 @@ final class PageStrip extends RecyclerView {
         this.ahead = ahead;
         this.click = click;
         this.windowChanged = windowChanged;
-        layout = columns == 1 ? new LinearLayoutManager(context) : new GridLayoutManager(context, columns);
+        if (columns == 1) {
+            layout = new LinearLayoutManager(context);
+        } else {
+            GridLayoutManager grid = new GridLayoutManager(context, columns);
+            grid.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+                @Override public int getSpanSize(int position) { return auxiliaryView(position) != null ? columns : 1; }
+            });
+            layout = grid;
+        }
         layout.setItemPrefetchEnabled(false);
         setLayoutManager(layout);
         setItemAnimator(null);
@@ -95,16 +106,21 @@ final class PageStrip extends RecyclerView {
                 }
                 return new Holder();
             }
-            @Override public int getItemViewType(int position) { return position == source.size() ? 1 : 0; }
+            @Override public int getItemViewType(int position) { return auxiliaryView(position) == null ? 0 : 1; }
             @Override public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-                if (holder instanceof Holder artwork) artwork.bind(position);
-                else if (footer != null && footer.getParent() != holder.itemView) {
-                    if (footer.getParent() instanceof ViewGroup previous) previous.removeView(footer);
-                    ((FrameLayout) holder.itemView).addView(footer,
-                            new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                if (holder instanceof Holder artwork) {
+                    artwork.bind(position - headerCount());
+                } else {
+                    View panel = auxiliaryView(position);
+                    if (panel != null && panel.getParent() != holder.itemView) {
+                        if (panel.getParent() instanceof ViewGroup previous) previous.removeView(panel);
+                        FrameLayout frame = (FrameLayout) holder.itemView;
+                        frame.removeAllViews();
+                        frame.addView(panel, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                    }
                 }
             }
-            @Override public int getItemCount() { return source.size() + (footer == null ? 0 : 1); }
+            @Override public int getItemCount() { return headerCount() + source.size() + (footer == null ? 0 : 1); }
             @Override public void onViewAttachedToWindow(@NonNull ViewHolder holder) {
                 if (holder instanceof Holder artwork && artwork.bound != NO_POSITION) artwork.paint(artwork.bound);
                 scheduleWindow();
@@ -134,18 +150,39 @@ final class PageStrip extends RecyclerView {
     private final Runnable sync = this::synchronizeWindow;
 
     private void scheduleWindow() { removeCallbacks(sync); if (!disposed) post(sync); }
-    int first() { return layout.findFirstVisibleItemPosition(); }
-    int last() { return layout.findLastVisibleItemPosition(); }
+    private int headerCount() { return header == null ? 0 : 1; }
+
+    private View auxiliaryView(int position) {
+        if (position < headerCount()) return header;
+        return position == headerCount() + source.size() ? footer : null;
+    }
+
+    int first() { return Math.max(NO_POSITION, layout.findFirstVisibleItemPosition() - headerCount()); }
+    int last() { return Math.max(NO_POSITION, layout.findLastVisibleItemPosition() - headerCount()); }
+
+    Viewport viewport() {
+        int position = layout.findFirstVisibleItemPosition();
+        return position == NO_POSITION ? null : new Viewport(position - headerCount(), offset());
+    }
+
+    void setHeader(View view) {
+        if (header != null) return;
+        header = view;
+        tiles.notifyItemInserted(0);
+        scheduleWindow();
+    }
+    View tileView(int position) { return layout.findViewByPosition(position + headerCount()); }
+
     boolean hasVisiblePage() {
         for (int position = Math.max(0, first()); position <= Math.min(last(), source.size() - 1); position++) {
-            if (findViewHolderForAdapterPosition(position) instanceof Holder holder && holder.art.getDrawable() != null) return true;
+            if (findViewHolderForAdapterPosition(position + headerCount()) instanceof Holder holder && holder.art.getDrawable() != null) return true;
         }
         return false;
     }
     void setFooter(View view) {
         if (footer != null) return;
         footer = view;
-        tiles.notifyItemInserted(source.size());
+        tiles.notifyItemInserted(headerCount() + source.size());
         scheduleWindow();
     }
     boolean consumeForwardScroll() {
@@ -154,13 +191,13 @@ final class PageStrip extends RecyclerView {
         return changed;
     }
     int offset() {
-        View view = layout.findViewByPosition(first());
+        View view = layout.findViewByPosition(layout.findFirstVisibleItemPosition());
         if (view == null) return 0;
         RecyclerView.LayoutParams params = (RecyclerView.LayoutParams) view.getLayoutParams();
         return layout.getDecoratedTop(view) - params.topMargin - getPaddingTop();
     }
     float pageFraction() {
-        View view = layout.findViewByPosition(first());
+        View view = layout.findViewByPosition(first() + headerCount());
         if (!ratios.containsKey(first()) || view == null || view.getHeight() == 0) return -1;
         return Math.max(0f, Math.min(.999f, (float) -view.getTop() / view.getHeight()));
     }
@@ -171,7 +208,7 @@ final class PageStrip extends RecyclerView {
     void jump(int position, int offset) {
         stopScroll();
         anchorPosition = NO_POSITION;
-        layout.scrollToPositionWithOffset(position, offset);
+        layout.scrollToPositionWithOffset(position + headerCount(), offset);
         scheduleWindow();
     }
 
@@ -184,7 +221,7 @@ final class PageStrip extends RecyclerView {
     }
 
     void appended(int from, int count) {
-        if (count > 0) tiles.notifyItemRangeInserted(from, count);
+        if (count > 0) tiles.notifyItemRangeInserted(from + headerCount(), count);
         scheduleWindow();
     }
 
@@ -203,11 +240,11 @@ final class PageStrip extends RecyclerView {
         if (disposed) return;
         Float aspect = ratios.get(anchorPosition);
         if (aspect != null && getWidth() > 0) {
-            layout.scrollToPositionWithOffset(anchorPosition, -Math.round(getWidth() * aspect * anchorFraction));
+            layout.scrollToPositionWithOffset(anchorPosition + headerCount(), -Math.round(getWidth() * aspect * anchorFraction));
             anchorPosition = NO_POSITION;
             return;
         }
-        int first = first();
+        int first = Math.max(0, first());
         int last = last();
         if (showImages && first >= 0 && last >= first) {
             int end = Math.min(source.size() - 1, last + ahead);
@@ -229,7 +266,7 @@ final class PageStrip extends RecyclerView {
             if (disposed) return;
             if (error == null) ready.put(position, file);
             else failed.put(position, StorageSpace.isFull(error) ? "存储空间不足 · 腾出空间后点此重试" : "图片加载失败 · 点此重试");
-            View child = layout.findViewByPosition(position);
+            View child = tileView(position);
             if (child != null && getChildViewHolder(child) instanceof Holder holder) holder.paint(position);
             else if (error == null && position <= last() + Math.min(ahead, browse ? columns : 2)) {
                 repo.bitmaps.prepare(imageKey(position), file);
